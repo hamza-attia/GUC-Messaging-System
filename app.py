@@ -221,6 +221,7 @@ def handle_disconnect():
 # PROTOCOL 2: HTTP
 # =====================================
 
+
 @app.route("/http/register", methods=["POST"])
 def http_register():
 
@@ -237,14 +238,28 @@ def http_register():
 
     with lock:
 
-        if (username in connected_users or
-                username in http_users.values()):
+        # Prevent registration if the username is connected
+        # through WebSocket.
+        if username in connected_users:
 
             return jsonify({
                 "ok": False,
                 "error": "Username already connected"
             }), 409
 
+        # Reuse an existing HTTP session for this username.
+        for token, existing_username in http_users.items():
+
+            if existing_username == username:
+
+                print(username, "reused existing HTTP session")
+
+                return jsonify({
+                    "ok": True,
+                    "token": token
+                })
+
+        # Create a new session only if one does not exist.
         token = str(uuid4())
 
         http_users[token] = username
@@ -255,6 +270,7 @@ def http_register():
             "ok": True,
             "token": token
         })
+
 
 
 @app.route("/http/send", methods=["POST"])

@@ -219,14 +219,80 @@ socket.on("connect_error", function (error) {
 // =====================================
 // HTTP POLLING
 // =====================================
+async function recoverHttpSession() {
+
+    try {
+
+        console.log("Attempting HTTP session recovery...");
+
+        const response = await fetch("/http/register", {
+
+            method: "POST",
+
+            headers: {
+                "Content-Type": "application/json"
+            },
+
+            body: JSON.stringify({
+                username: usernameInput.value.trim()
+            })
+
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || !data.ok) {
+            throw new Error(data.error || "Session recovery failed");
+        }
+
+        // Replace the expired session token
+        sessionToken = data.token;
+
+        connected = true;
+
+        statusText.textContent =
+            "Online as " + usernameInput.value.trim() + " | HTTP";
+
+        console.log("HTTP session recovered successfully");
+
+        updateInterface();
+
+        return true;
+
+    } catch (error) {
+
+        console.log("HTTP recovery failed:", error);
+
+        connected = false;
+        sessionToken = null;
+
+        clearInterval(pollingTimer);
+        pollingTimer = null;
+
+        statusText.textContent = "HTTP session recovery failed";
+
+        updateInterface();
+
+        return false;
+    }
+}
+
 
 async function pollMessages() {
 
-    if (!connected || !sessionToken || pollingBusy) return;
+    if (!connected || !sessionToken || pollingBusy) {
+        return;
+    }
 
     pollingBusy = true;
 
     const currentToken = sessionToken;
+
+    const controller = new AbortController();
+
+    const timeoutId = setTimeout(() => {
+        controller.abort();
+    }, 5000);
 
     try {
 
@@ -236,26 +302,56 @@ async function pollMessages() {
                 "X-Session-Token": currentToken
             },
 
-            cache: "no-store"
+            cache: "no-store",
+            signal: controller.signal
+
         });
+
+        // Session expired or server restarted
+        if (response.status === 401) {
+
+            await recoverHttpSession();
+
+            return;
+        }
+
+        if (!response.ok) {
+            throw new Error("HTTP polling failed: " + response.status);
+        }
 
         const data = await response.json();
 
-        if (currentToken !== sessionToken) return;
-
-        if (data.ok) {
-            data.messages.forEach(displayMessage);
+        // Ignore responses belonging to an old session
+        if (currentToken !== sessionToken) {
+            return;
         }
+
+        if (!data.ok) {
+            throw new Error(data.error || "Could not retrieve messages");
+        }
+
+        // Display messages without duplicates
+        data.messages.forEach(displayMessage);
+
+        // Restore online status after successful polling
+        statusText.textContent =
+            "Online as " + usernameInput.value.trim() + " | HTTP";
 
     } catch (error) {
 
         console.log("Polling failed:", error);
 
+        statusText.textContent =
+            "Connection lost. Reconnecting...";
+
     } finally {
+
+        clearTimeout(timeoutId);
 
         pollingBusy = false;
     }
 }
+
 
 
 // =====================================
@@ -576,6 +672,54 @@ socket.on("disconnect", function (reason) {
     }
 
     updateInterface();
+
+});
+
+
+
+// =====================================
+// HTTP NETWORK CONNECTION DETECTION
+// =====================================
+
+window.addEventListener("offline", function() {
+
+    // Ignore network events when using WebSocket
+    if (activeProtocol === "websocket") {
+        return;
+    }
+
+    if (activeProtocol === null) {
+        return;
+    }
+
+    console.log("HTTP network connection lost");
+
+    statusText.textContent =
+        "Connection lost. Reconnecting...";
+
+    updateInterface();
+
+});
+
+
+window.addEventListener("online", function() {
+
+    // Ignore network events when using WebSocket
+    if (activeProtocol === "websocket") {
+        return;
+    }
+
+    if (activeProtocol === null) {
+        return;
+    }
+
+    console.log("HTTP network connection restored");
+
+    statusText.textContent =
+        "Network restored. Recovering...";
+
+    // Immediately attempt to retrieve missed messages
+    pollMessages();
 
 });
 
