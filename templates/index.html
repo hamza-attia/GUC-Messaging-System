@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <title>GUC Messenger</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+    <div class="chat-container">
+
+        <header>
+            <h1>GUC Messenger</h1>
+            <p id="status">Not connected</p>
+        </header>
+
+        <div class="user-section">
+
+            <label for="protocol">
+                Communication Protocol:
+            </label>
+
+            <select id="protocol">
+                <option value="websocket">
+                    WebSocket - Real-time
+                </option>
+
+                <option value="http">
+                    HTTP - Polling
+                </option>
+            </select>
+
+            <label for="username">Your username:</label>
+
+            <input type="text" id="username"
+                   placeholder="Enter your name">
+
+            <button id="connect-btn">Connect</button>
+
+            <button id="disconnect-btn" disabled>
+                Disconnect
+            </button>
+
+            <br><br>
+
+            <label for="receiver">Send to:</label>
+
+            <input type="text" id="receiver"
+                   placeholder="Enter receiver's name">
+
+        </div>
+
+        <div id="chat-box"></div>
+
+        <div class="message-section">
+
+            <input type="text" id="message"
+                   placeholder="Type a message...">
+
+            <button id="send-btn" disabled>Send</button>
+
+        </div>
+
+    </div>
+
+    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+
+    <script src="{{ url_for('static', filename='chat.js') }}"></script>
+
+</body>
+</html>

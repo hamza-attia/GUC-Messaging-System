@@ -1,0 +1,130 @@
+* {
+    box-sizing: border-box;
+}
+
+body {
+    font-family: Arial, sans-serif;
+    background-color: #e5ddd5;
+    margin: 0;
+    padding: 15px;
+}
+
+.chat-container {
+    max-width: 500px;
+    margin: 20px auto;
+    background-color: white;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+}
+
+header {
+    background-color: #075e54;
+    color: white;
+    padding: 20px;
+    text-align: center;
+}
+
+header h1 {
+    margin: 0;
+    font-size: 24px;
+}
+
+header p {
+    margin: 8px 0 0;
+    font-size: 13px;
+}
+
+.user-section {
+    padding: 15px;
+}
+
+label {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: bold;
+}
+
+input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #cccccc;
+    border-radius: 8px;
+    font-size: 16px;
+}
+
+.user-section input {
+    margin-bottom: 12px;
+}
+
+#chat-box {
+    height: 300px;
+    overflow-y: auto;
+    background-color: #efeae2;
+    padding: 15px;
+    margin: 0 15px;
+    border-radius: 8px;
+}
+
+.message-section {
+    display: flex;
+    gap: 10px;
+    padding: 15px;
+}
+
+#message {
+    flex: 1;
+    min-width: 0;
+}
+
+button {
+    background-color: #075e54;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 20px;
+    cursor: pointer;
+}
+
+button:hover {
+    background-color: #128c7e;
+}
+
+.message {
+    background-color: #dcf8c6;
+    padding: 10px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+
+select {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #cccccc;
+    border-radius: 8px;
+    font-size: 16px;
+    background-color: white;
+    margin-bottom: 15px;
+}
+
+#connect-btn {
+    margin-right: 5px;
+}
+
+#disconnect-btn {
+    background-color: #c0392b;
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.message.received {
+    background-color: #ffffff;
+}
+
+#status {
+    font-weight: bold;
+}
