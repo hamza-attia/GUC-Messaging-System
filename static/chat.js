@@ -26,6 +26,10 @@ let connecting = false;
 // Prevent displaying the same message twice
 const displayedMessages = new Set();
 
+// Preserve message identity across manual retries
+let pendingMessage = null;
+let sendingMessage = false;
+
 
 // =====================================
 // UPDATE INTERFACE
@@ -39,7 +43,7 @@ function updateInterface() {
     connectButton.disabled = connected || connecting;
     disconnectButton.disabled = !connected;
 
-    sendButton.disabled = !connected;
+   sendButton.disabled = !connected || sendingMessage;
 }
 
 
@@ -255,44 +259,83 @@ async function pollMessages() {
 // SEND MESSAGE
 // =====================================
 
-async function sendMessage() {
 
-    if (!connected) {
-        alert("Connect first!");
-        return;
+ // =====================================
+ // CREATE UNIQUE MESSAGE ID
+ // =====================================
+
+function createMessageId() {
+
+    if (window.crypto && window.crypto.randomUUID) {
+        return window.crypto.randomUUID();
     }
 
-    const receiver = receiverInput.value.trim();
-    const message = messageInput.value.trim();
+    return Date.now().toString(36) + "-" +
+        Math.random().toString(36).substring(2);
+}
 
-    if (!receiver || !message) {
-        alert("Fill in all fields!");
-        return;
-    }
 
-    // Send using WebSocket
-    if (activeProtocol === "websocket") {
+// =====================================
+// WEBSOCKET RETRY
+// =====================================
 
-        socket.emit("send_message", {
+async function sendWebSocketWithRetries(payload) {
 
-            receiver: receiver,
-            message: message
+    const maxAttempts = 3;
 
-        }, function (response) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 
-            if (!response.ok) {
-                alert(response.error);
-                return;
+        try {
+
+            const response = await new Promise((resolve, reject) => {
+
+                socket.timeout(5000).emit(
+                    "send_message",
+                    payload,
+                    function(error, response) {
+
+                        if (error) {
+                            reject(new Error("Acknowledgment timeout"));
+                        } else {
+                            resolve(response);
+                        }
+                    }
+                );
+
+            });
+
+            return response;
+
+        } catch (error) {
+
+            console.log(
+                "WebSocket attempt " + attempt + " failed:",
+                error
+            );
+
+            if (attempt === maxAttempts) {
+                throw error;
             }
-
-            if (messageInput.value.trim() === message) {
-                messageInput.value = "";
-            }
-        });
+        }
     }
+}
 
-    // Send using HTTP
-    else {
+
+// =====================================
+// HTTP RETRY
+// =====================================
+
+async function sendHttpWithRetries(payload) {
+
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+
+        const controller = new AbortController();
+
+        const timeoutId = setTimeout(() => {
+            controller.abort();
+        }, 5000);
 
         try {
 
@@ -304,33 +347,149 @@ async function sendMessage() {
                     "Content-Type": "application/json"
                 },
 
-                body: JSON.stringify({
+                body: JSON.stringify(payload),
 
-                    token: sessionToken,
-                    receiver: receiver,
-                    message: message
-                })
+                signal: controller.signal
             });
 
             const data = await response.json();
 
-            if (!data.ok) {
-                alert(data.error);
-                return;
+            if (!response.ok && response.status >= 500) {
+                throw new Error("Server error: " + response.status);
             }
 
-            displayMessage(data.data);
-
-            if (messageInput.value.trim() === message) {
-                messageInput.value = "";
-            }
+            return data;
 
         } catch (error) {
 
-            alert("Could not send message");
+            console.log(
+                "HTTP attempt " + attempt + " failed:",
+                error
+            );
+
+            if (attempt === maxAttempts) {
+                throw error;
+            }
+
+        } finally {
+
+            clearTimeout(timeoutId);
         }
     }
 }
+
+
+// =====================================
+// SEND MESSAGE WITH RETRIES
+// =====================================
+
+
+async function sendMessage() {
+
+    if (!connected) {
+        alert("Connect first!");
+        return;
+    }
+
+    if (sendingMessage) {
+        return;
+    }
+
+    const receiver = receiverInput.value.trim();
+    const message = messageInput.value.trim();
+
+    if (!receiver || !message) {
+        alert("Fill in all fields!");
+        return;
+    }
+
+    // Reuse the pending message ID if this is a retry.
+    if (pendingMessage) {
+
+        if (
+            pendingMessage.receiver !== receiver ||
+            pendingMessage.message !== message
+        ) {
+            alert(
+                "You have an unconfirmed message. " +
+                "Please retry that message first."
+            );
+            return;
+        }
+
+    } else {
+
+        // Create a new message only when no message is pending.
+        pendingMessage = {
+            id: createMessageId(),
+            receiver: receiver,
+            message: message
+        };
+    }
+
+    sendingMessage = true;
+    updateInterface();
+
+    const payload = {
+        id: pendingMessage.id,
+        receiver: pendingMessage.receiver,
+        message: pendingMessage.message
+    };
+
+    try {
+
+        let response;
+
+        if (activeProtocol === "websocket") {
+
+            response = await sendWebSocketWithRetries(payload);
+
+        } else {
+
+            payload.token = sessionToken;
+
+            response = await sendHttpWithRetries(payload);
+        }
+
+        if (!response || !response.ok) {
+
+            // Explicit rejection means the server did not accept it.
+            pendingMessage = null;
+
+            alert(
+                response?.error || "Message was rejected"
+            );
+
+            return;
+        }
+
+        // Server confirmed successful storage.
+        displayMessage(response.data);
+
+        // Clear the pending message only after confirmation.
+        pendingMessage = null;
+
+        if (messageInput.value.trim() === message) {
+            messageInput.value = "";
+        }
+
+    } catch (error) {
+
+        console.log("Message sending failed:", error);
+
+        // Keep pendingMessage so another click reuses its ID.
+        alert(
+            "Message could not be confirmed after 3 attempts. " +
+            "Click Send again to retry the same message."
+        );
+
+    } finally {
+
+        sendingMessage = false;
+        updateInterface();
+    }
+}
+
 
 
 // =====================================

@@ -82,6 +82,32 @@ def save_message(message_data):
         connection.close()
 
 
+# =====================================
+# FIND MESSAGE BY ID
+# =====================================
+
+def get_message_by_id(message_id):
+
+    connection = get_connection()
+
+    try:
+
+        row = connection.execute("""
+            SELECT *
+            FROM messages
+            WHERE id = ?
+        """, (message_id,)).fetchone()
+
+        if row:
+            return dict(row)
+
+        return None
+
+    finally:
+        connection.close()
+
+
+
 
 # =====================================
 # RETRIEVE USER MESSAGES

@@ -8,7 +8,8 @@ from database import (
     initialize_database,
     save_message,
     get_user_messages,
-    count_messages
+    count_messages,
+    get_message_by_id
 )
 
 app = Flask(__name__)
@@ -39,7 +40,8 @@ def home():
 # =====================================
 
 
-def process_message(sender, receiver, message):
+
+def process_message(sender, receiver, message, message_id=None):
 
     if not sender or not receiver or not message:
         return {
@@ -50,8 +52,24 @@ def process_message(sender, receiver, message):
 
     with lock:
 
+        # Reuse the ID supplied by the client.
+        # Generate one only for older clients.
+        if not message_id:
+            message_id = str(uuid4())
+
+        # Check whether this message was already stored.
+        existing_message = get_message_by_id(message_id)
+
+        if existing_message:
+            return {
+                "ok": True,
+                "status": "already_stored",
+                "message_id": message_id,
+                "data": existing_message
+            }
+
         message_data = {
-            "id": str(uuid4()),
+            "id": message_id,
             "sender": sender,
             "receiver": receiver,
             "message": message,
@@ -62,10 +80,22 @@ def process_message(sender, receiver, message):
         saved = save_message(message_data)
 
         if not saved:
+
+            # Another request may have stored it first.
+            existing_message = get_message_by_id(message_id)
+
+            if existing_message:
+                return {
+                    "ok": True,
+                    "status": "already_stored",
+                    "message_id": message_id,
+                    "data": existing_message
+                }
+
             return {
                 "ok": False,
                 "status": "rejected",
-                "message_id": message_data["id"],
+                "message_id": message_id,
                 "error": "Message could not be stored"
             }
 
@@ -84,11 +114,10 @@ def process_message(sender, receiver, message):
                     to=connected_users[username]
                 )
 
-        # Send acknowledgment to the sender
         return {
             "ok": True,
             "status": "stored",
-            "message_id": message_data["id"],
+            "message_id": message_id,
             "data": message_data
         }
 
@@ -161,8 +190,17 @@ def handle_message(data):
 
         receiver = data.get("receiver", "").strip()
         message = data.get("message", "").strip()
+        message_id = data.get("id")
 
-        return process_message(sender, receiver, message)
+        return process_message(
+          sender,
+          receiver,
+          message,
+          message_id
+)
+        
+
+        
 
 
 @socketio.on("disconnect")
@@ -232,8 +270,14 @@ def http_send():
 
         receiver = data.get("receiver", "").strip()
         message = data.get("message", "").strip()
+        message_id = data.get("id")
 
-        result = process_message(sender, receiver, message)
+        result = process_message(
+            sender, 
+            receiver, 
+            message,
+            message_id
+            )
 
         return jsonify(result)
 
