@@ -1,7 +1,13 @@
 const socket = io({
     autoConnect: false,
     transports: ["websocket"],
-    timeout: 60000
+    timeout: 20000,
+
+    // Automatic reconnection settings
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000
 });
 
 const protocolInput = document.getElementById("protocol");
@@ -41,7 +47,7 @@ function updateInterface() {
     protocolInput.disabled = connected || connecting;
 
     connectButton.disabled = connected || connecting;
-    disconnectButton.disabled = !connected;
+    disconnectButton.disabled = !(connected || connecting);
 
    sendButton.disabled = !connected || sendingMessage;
 }
@@ -197,19 +203,16 @@ socket.on("connect", function() {
 
 socket.on("connect_error", function (error) {
 
-    console.log("WebSocket error:", error);
+    console.log("WebSocket connection error:", error);
 
-    socket.disconnect();
-
-    connecting = false;
     connected = false;
+    connecting = true;
 
     statusText.textContent =
-        "Connection failed: " + error.message;
+        "Connection problem. Reconnecting...";
 
     updateInterface();
 
-    alert("WebSocket error: " + error.message);
 });
 
 
@@ -550,14 +553,30 @@ async function disconnectUser() {
 }
 
 
-socket.on("disconnect", function () {
+socket.on("disconnect", function (reason) {
 
     connected = false;
-    connecting = false;
 
-    statusText.textContent = "Disconnected";
+    if (reason === "io client disconnect") {
+
+        connecting = false;
+        statusText.textContent = "Disconnected";
+
+    } else {
+
+        connecting = true;
+        statusText.textContent =
+            "Connection lost. Reconnecting...";
+
+        // Socket.IO does not automatically reconnect
+        // after a server-initiated namespace disconnect.
+        if (reason === "io server disconnect") {
+            socket.connect();
+        }
+    }
 
     updateInterface();
+
 });
 
 
