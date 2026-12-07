@@ -48,15 +48,22 @@ def initialize_database():
 # SAVE MESSAGE
 # =====================================
 
+
+# =====================================
+# SAVE MESSAGE (PREVENT DUPLICATES)
+# =====================================
+
 def save_message(message_data):
 
     connection = get_connection()
 
     try:
-        connection.execute("""
+
+        cursor = connection.execute("""
             INSERT INTO messages
             (id, sender, receiver, message, timestamp)
             VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO NOTHING
         """, (
             message_data["id"],
             message_data["sender"],
@@ -67,8 +74,13 @@ def save_message(message_data):
 
         connection.commit()
 
+        # True means inserted successfully.
+        # False means this message ID already existed.
+        return cursor.rowcount == 1
+
     finally:
         connection.close()
+
 
 
 # =====================================
