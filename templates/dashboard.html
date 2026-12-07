@@ -1,0 +1,90 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Server Statistics Dashboard</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f4f6f9;
+            margin: 0;
+            padding: 30px;
+            color: #222;
+        }
+
+        h1 {
+            text-align: center;
+            color: #243b55;
+        }
+
+        .dashboard {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 20px;
+            max-width: 1000px;
+            margin: 30px auto;
+        }
+
+        .card {
+            background: white;
+            padding: 25px;
+            border-radius: 10px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+
+        .card h3 {
+            color: #607080;
+            font-size: 16px;
+        }
+
+        .value {
+            font-size: 28px;
+            font-weight: bold;
+            color: #2874a6;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Server Statistics Dashboard</h1>
+
+    <div class="dashboard">
+        <div class="card">
+            <h3>Total Online Users</h3>
+            <div class="value" id="onlineUsers">0</div>
+        </div>
+
+        <div class="card">
+            <h3>WebSocket Users</h3>
+            <div class="value" id="websocketUsers">0</div>
+        </div>
+
+        <div class="card">
+            <h3>HTTP Users</h3>
+            <div class="value" id="httpUsers">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Total Messages</h3>
+            <div class="value" id="totalMessages">0</div>
+        </div>
+
+        <div class="card">
+            <h3>Server Uptime</h3>
+            <div class="value" id="uptime">0 sec</div>
+        </div>
+
+        <div class="card">
+            <h3>Average Processing Time</h3>
+            <div class="value" id="processingTime">0 ms</div>
+        </div>
+    </div>
+    
+<script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+    
+</body>
+</html>
