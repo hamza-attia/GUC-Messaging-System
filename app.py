@@ -38,10 +38,15 @@ def home():
 # SHARED MESSAGE HANDLING
 # =====================================
 
+
 def process_message(sender, receiver, message):
 
     if not sender or not receiver or not message:
-        return {"ok": False, "error": "Invalid message"}
+        return {
+            "ok": False,
+            "status": "rejected",
+            "error": "Invalid message"
+        }
 
     with lock:
 
@@ -54,7 +59,15 @@ def process_message(sender, receiver, message):
         }
 
         # Save message permanently in SQLite
-        save_message(message_data)
+        saved = save_message(message_data)
+
+        if not saved:
+            return {
+                "ok": False,
+                "status": "rejected",
+                "message_id": message_data["id"],
+                "error": "Message could not be stored"
+            }
 
         print(f"{sender} -> {receiver}: {message}")
 
@@ -71,7 +84,14 @@ def process_message(sender, receiver, message):
                     to=connected_users[username]
                 )
 
-        return {"ok": True, "data": message_data}
+        # Send acknowledgment to the sender
+        return {
+            "ok": True,
+            "status": "stored",
+            "message_id": message_data["id"],
+            "data": message_data
+        }
+
 
 
 # =====================================
