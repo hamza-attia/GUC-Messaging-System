@@ -11,11 +11,14 @@ from database import (
     count_messages
 )
 
+from group_chat import register_group_chat
+
 app = Flask(__name__)
 
 socketio = SocketIO(
     app,
     async_mode="threading",
+    cors_allowed_origins="*",
     logger=True,
     engineio_logger=True
 )
@@ -27,6 +30,9 @@ lock = RLock()
 
 # Initialize SQLite database
 initialize_database()
+
+# Group chat feature (WebSocket events + HTTP routes), see group_chat.py
+register_group_chat(app, socketio, connected_users, http_users, lock)
 
 
 @app.route("/")

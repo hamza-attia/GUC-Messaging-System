@@ -40,6 +40,9 @@ function updateInterface() {
     disconnectButton.disabled = !connected;
 
     sendButton.disabled = !connected;
+
+    // Group chat buttons (defined in groups.js)
+    if (typeof updateGroupInterface === "function") updateGroupInterface();
 }
 
 
@@ -140,6 +143,9 @@ async function connectUser() {
 
             pollMessages();
 
+            // Load groups + start group polling (groups.js)
+            if (typeof onUserConnected === "function") onUserConnected();
+
         } catch (error) {
 
             alert(error.message);
@@ -183,6 +189,9 @@ socket.on("connect", function() {
             response.messages.forEach(displayMessage);
 
         }
+
+        // Load groups + missed group messages (groups.js)
+        if (typeof onUserConnected === "function") onUserConnected();
 
         updateInterface();
 
