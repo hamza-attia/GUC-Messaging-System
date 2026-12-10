@@ -89,8 +89,6 @@ function updateInterface() {
     messageInput.disabled = !connected || authBusy || !activePartner;
     sendButton.disabled = !connected || authBusy || !activePartner || sendingMessage;
     updateConversationList();
-
-    // Group chat buttons (defined in groups.js)
     if (typeof updateGroupInterface === "function") updateGroupInterface();
 }
 
@@ -299,6 +297,7 @@ function renderConversation() {
 }
 
 function clearConversations() {
+    if (typeof resetGroups === "function") resetGroups();
     pendingMessage = null;
     displayedMessages.clear();
     conversations.clear();
@@ -407,6 +406,7 @@ async function connectUser() {
             }
 
             connected = true;
+            if (typeof onUserConnected === "function") onUserConnected();
 
             statusText.textContent =
                 "Online as " + authenticatedUser + " | HTTP";
@@ -416,9 +416,6 @@ async function connectUser() {
             pollingTimer = setInterval(pollMessages, 1000);
 
             pollMessages();
-
-            // Load groups + start group polling (groups.js)
-            if (typeof onUserConnected === "function") onUserConnected();
 
         } catch (error) {
 
@@ -488,6 +485,7 @@ socket.on("connect", function () {
         }
 
         connected = true;
+            if (typeof onUserConnected === "function") onUserConnected();
 
         statusText.textContent =
             "Online as " + authenticatedUser + " | WebSocket";
@@ -496,9 +494,6 @@ socket.on("connect", function () {
 
             response.messages.forEach(data => displayMessage(data, true));
         }
-
-        // Load groups + missed group messages (groups.js)
-        if (typeof onUserConnected === "function") onUserConnected();
 
         updateInterface();
     });

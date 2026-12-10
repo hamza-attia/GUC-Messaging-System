@@ -9,7 +9,7 @@
     <title>GUC Messenger</title>
 
     <link rel="stylesheet"
-          href="{{ url_for('static', filename='style.css') }}?v=5">
+          href="{{ url_for('static', filename='style.css') }}?v=6">
 </head>
 
 <body>
@@ -205,13 +205,11 @@
     </section>
 
 </div>
- 
 
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
 
-<script src="{{ url_for('static', filename='chat.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='chat.js') }}?v=6"></script>
 
-    <script src="{{ url_for('static', filename='groups.js') }}"></script>
-
+<script src="{{ url_for('static', filename='groups.js') }}?v=6"></script>
 </body>
 </html>

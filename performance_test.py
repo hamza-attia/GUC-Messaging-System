@@ -1,74 +1,115 @@
 
 import time
 import csv
+import uuid
 import requests
 import socketio
 
 SERVER_URL = "http://127.0.0.1:5000"
 NUMBER_OF_MESSAGES = 100
+PASSWORD = "Benchmark2026!"
+RUN_ID = uuid.uuid4().hex[:8]
+
+HTTP_USER = "HTTP_" + RUN_ID
+WS_USER = "WS_" + RUN_ID
+RECEIVER = "Receiver_" + RUN_ID
 
 results = []
 
 
+def post(path, data):
+    response = requests.post(
+        SERVER_URL + path,
+        json=data,
+        timeout=10
+    )
+
+    result = response.json()
+
+    if not response.ok or not result.get("ok"):
+        raise RuntimeError(f"{path}: {result}")
+
+    return result
+
+
+def register_account(username):
+    post("/auth/register", {
+        "username": username,
+        "password": PASSWORD
+    })
+
+
+def login(username):
+    result = post("/auth/login", {
+        "username": username,
+        "password": PASSWORD
+    })
+
+    return result["token"]
+
+
 def calculate_results(protocol, times):
     total_time = sum(times)
-    average_latency = (total_time / len(times)) * 1000
-    throughput = len(times) / total_time
 
     return {
         "protocol": protocol,
         "messages_sent": len(times),
-        "average_latency_ms": round(average_latency, 2),
+        "average_latency_ms": round(
+            total_time / len(times) * 1000, 2
+        ),
         "minimum_latency_ms": round(min(times) * 1000, 2),
         "maximum_latency_ms": round(max(times) * 1000, 2),
-        "throughput_messages_per_second": round(throughput, 2)
+        "throughput_messages_per_second": round(
+            len(times) / total_time, 2
+        )
     }
 
 
 def test_http():
     print("\nTesting HTTP...")
 
+    token = login(HTTP_USER)
+    post("/http/register", {"token": token})
+
     session = requests.Session()
-
-    registration = session.post(
-        f"{SERVER_URL}/http/register",
-        json={"username": "HTTP_Benchmark"}
-    )
-
-    registration.raise_for_status()
-    token = registration.json()["token"]
-
     times = []
 
-    for i in range(NUMBER_OF_MESSAGES):
-        start = time.perf_counter()
-
-        response = session.post(
-            f"{SERVER_URL}/http/send",
-            json={
+    try:
+        for i in range(NUMBER_OF_MESSAGES):
+            payload = {
                 "token": token,
-                "receiver": "Benchmark_Receiver",
-                "message": f"HTTP test message {i + 1}"
+                "receiver": RECEIVER,
+                "message": f"Benchmark message {i + 1}",
+                "id": str(uuid.uuid4())
             }
-        )
 
-        response.raise_for_status()
+            start = time.perf_counter()
 
-        if not response.json().get("ok"):
-            raise RuntimeError(f"HTTP message {i + 1} failed")
+            response = session.post(
+                SERVER_URL + "/http/send",
+                json=payload,
+                timeout=10
+            )
 
-        times.append(time.perf_counter() - start)
+            response.raise_for_status()
 
-    session.post(
-        f"{SERVER_URL}/http/disconnect",
-        json={"token": token}
-    )
+            if not response.json().get("ok"):
+                raise RuntimeError(response.json())
 
-    return calculate_results("HTTP", times)
+            times.append(time.perf_counter() - start)
+
+        return calculate_results("HTTP", times)
+
+    finally:
+        session.close()
+        post("/http/disconnect", {"token": token})
+        post("/auth/logout", {"token": token})
 
 
 def test_websocket():
     print("\nTesting WebSocket...")
+
+    token = login(WS_USER)
 
     client = socketio.Client(
         reconnection=False,
@@ -76,41 +117,50 @@ def test_websocket():
         engineio_logger=False
     )
 
-    client.connect(SERVER_URL)
+    times = []
 
     try:
+        client.connect(
+            SERVER_URL,
+            transports=["websocket"]
+        )
+
         registration = client.call(
             "register",
-            {"username": "WS_Benchmark"},
+            {"token": token},
             timeout=10
         )
 
-        if not registration or not registration.get("ok"):
-            raise RuntimeError("WebSocket registration failed")
-
-        times = []
+        if not registration.get("ok"):
+            raise RuntimeError(registration)
 
         for i in range(NUMBER_OF_MESSAGES):
+            payload = {
+                "receiver": RECEIVER,
+                "message": f"Benchmark message {i + 1}",
+                "id": str(uuid.uuid4())
+            }
+
             start = time.perf_counter()
 
             response = client.call(
                 "send_message",
-                {
-                    "receiver": "Benchmark_Receiver",
-                    "message": f"WebSocket test message {i + 1}"
-                },
+                payload,
                 timeout=10
             )
 
-            if not response or not response.get("ok"):
-                raise RuntimeError(f"WebSocket message {i + 1} failed")
+            if not response.get("ok"):
+                raise RuntimeError(response)
 
             times.append(time.perf_counter() - start)
 
         return calculate_results("WebSocket", times)
 
     finally:
-        client.disconnect()
+        if client.connected:
+            client.disconnect()
+
+        post("/auth/logout", {"token": token})
 
 
 def save_results():
@@ -130,8 +180,11 @@ def save_results():
 
 
 if __name__ == "__main__":
-
     try:
+        register_account(HTTP_USER)
+        register_account(WS_USER)
+        register_account(RECEIVER)
+
         results.append(test_http())
         results.append(test_websocket())
 
@@ -146,3 +199,4 @@ if __name__ == "__main__":
 
     except Exception as error:
         print("\nPerformance test failed:", error)
+        raise
