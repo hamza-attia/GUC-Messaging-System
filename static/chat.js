@@ -89,6 +89,9 @@ function updateInterface() {
     messageInput.disabled = !connected || authBusy || !activePartner;
     sendButton.disabled = !connected || authBusy || !activePartner || sendingMessage;
     updateConversationList();
+
+    // Group chat buttons (defined in groups.js)
+    if (typeof updateGroupInterface === "function") updateGroupInterface();
 }
 
 
@@ -414,6 +417,9 @@ async function connectUser() {
 
             pollMessages();
 
+            // Load groups + start group polling (groups.js)
+            if (typeof onUserConnected === "function") onUserConnected();
+
         } catch (error) {
 
             if (version !== connectionVersion) return;
@@ -490,6 +496,9 @@ socket.on("connect", function () {
 
             response.messages.forEach(data => displayMessage(data, true));
         }
+
+        // Load groups + missed group messages (groups.js)
+        if (typeof onUserConnected === "function") onUserConnected();
 
         updateInterface();
     });

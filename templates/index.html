@@ -148,13 +148,70 @@
 
         </div>
 
+        <!-- ================= GROUP CHAT ================= -->
+
+        <div class="group-section">
+
+            <h2>Group Chat</h2>
+
+            <label for="group-name">New group name:</label>
+
+            <input type="text" id="group-name"
+                   placeholder="e.g. Networks Team">
+
+            <label for="group-members">
+                Members (comma-separated):
+            </label>
+
+            <input type="text" id="group-members"
+                   placeholder="e.g. ali, sara, omar">
+
+            <button id="create-group-btn" disabled>
+                Create Group
+            </button>
+
+            <br><br>
+
+            <label for="group-select">Your groups:</label>
+
+            <select id="group-select">
+                <option value="">No groups yet</option>
+            </select>
+
+            <p id="group-info"></p>
+
+            <div class="inline-row">
+
+                <input type="text" id="new-member"
+                       placeholder="Username to add">
+
+                <button id="add-member-btn" disabled>Add</button>
+
+            </div>
+
+        </div>
+
+        <div id="group-chat-box"></div>
+
+        <div class="message-section">
+
+            <input type="text" id="group-message"
+                   placeholder="Message the group...">
+
+            <button id="group-send-btn" disabled>Send</button>
+
+        </div>
+
     </section>
 
 </div>
+ 
 
 <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
 
 <script src="{{ url_for('static', filename='chat.js') }}?v=5"></script>
+
+    <script src="{{ url_for('static', filename='groups.js') }}"></script>
 
 </body>
 </html>
