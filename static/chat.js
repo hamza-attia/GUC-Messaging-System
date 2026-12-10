@@ -1,3 +1,4 @@
+
 const socket = io({
     autoConnect: false,
     transports: ["websocket"],
@@ -12,8 +13,13 @@ const socket = io({
 
 const protocolInput = document.getElementById("protocol");
 const usernameInput = document.getElementById("username");
+const passwordInput = document.getElementById("password");
 const receiverInput = document.getElementById("receiver");
 const messageInput = document.getElementById("message");
+
+const registerButton = document.getElementById("register-btn");
+const loginButton = document.getElementById("login-btn");
+const logoutButton = document.getElementById("logout-btn");
 
 const connectButton = document.getElementById("connect-btn");
 const disconnectButton = document.getElementById("disconnect-btn");
@@ -23,14 +29,27 @@ const chatBox = document.getElementById("chat-box");
 const statusText = document.getElementById("status");
 
 let activeProtocol = null;
-let connected = false;
+let authenticatedUser = null;
 let sessionToken = null;
+
+let connected = false;
+let connecting = false;
+let authBusy = false;
+
 let pollingTimer = null;
 let pollingBusy = false;
-let connecting = false;
+let connectionVersion = 0;
 
-// Prevent displaying the same message twice
 const displayedMessages = new Set();
+const conversations = new Map();
+const unreadCounts = new Map();
+let activePartner = "";
+const authScreen = document.getElementById("auth-screen");
+const messagingScreen = document.getElementById("messaging-screen");
+const accountName = document.getElementById("account-name");
+const conversationList = document.getElementById("conversation-list");
+const chatTitle = document.getElementById("chat-title");
+const openChatButton = document.getElementById("open-chat-btn");
 
 // Preserve message identity across manual retries
 let pendingMessage = null;
@@ -43,13 +62,153 @@ let sendingMessage = false;
 
 function updateInterface() {
 
-    usernameInput.disabled = connected || connecting;
-    protocolInput.disabled = connected || connecting;
+    const loggedIn = Boolean(sessionToken);
+    authScreen.hidden = loggedIn;
+    messagingScreen.hidden = !loggedIn;
+    accountName.textContent = loggedIn ? "Welcome, " + authenticatedUser : "";
 
-    connectButton.disabled = connected || connecting;
-    disconnectButton.disabled = !(connected || connecting);
+    usernameInput.disabled = loggedIn || authBusy;
+    passwordInput.disabled = loggedIn || authBusy;
 
-   sendButton.disabled = !connected || sendingMessage;
+    registerButton.disabled = loggedIn || authBusy;
+    loginButton.disabled = loggedIn || authBusy;
+
+    logoutButton.disabled =
+        !loggedIn || authBusy || connecting;
+
+    protocolInput.disabled =
+        !loggedIn || connected || connecting || authBusy;
+
+    connectButton.disabled =
+        !loggedIn || connected || connecting || authBusy;
+
+    disconnectButton.disabled = !(connected || connecting) || authBusy;
+
+    receiverInput.disabled = !connected || authBusy;
+    openChatButton.disabled = !connected || authBusy;
+    messageInput.disabled = !connected || authBusy || !activePartner;
+    sendButton.disabled = !connected || authBusy || !activePartner || sendingMessage;
+    updateConversationList();
+}
+
+
+// =====================================
+// HTTP API HELPER
+// =====================================
+
+async function postJSON(url, body) {
+
+    const response = await fetch(url, {
+
+        method: "POST",
+
+        headers: {
+            "Content-Type": "application/json"
+        },
+
+        body: JSON.stringify(body)
+    });
+
+    return await response.json();
+}
+
+
+// =====================================
+// REGISTER ACCOUNT
+// =====================================
+
+async function registerAccount() {
+
+    if (sessionToken || authBusy) return;
+
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+
+    if (!username || !password) {
+        alert("Enter your username and password");
+        return;
+    }
+
+    authBusy = true;
+    updateInterface();
+
+    try {
+
+        const data = await postJSON("/auth/register", {
+            username: username,
+            password: password
+        });
+
+        if (!data.ok) {
+            throw new Error(data.error);
+        }
+
+        alert("Account created successfully. You can now log in.");
+
+        statusText.textContent = "Account registered";
+
+    } catch (error) {
+
+        alert(error.message);
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
+    }
+}
+
+
+// =====================================
+// LOGIN
+// =====================================
+
+async function loginAccount() {
+
+    if (sessionToken || authBusy) return;
+
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+
+    if (!username || !password) {
+        alert("Enter your username and password");
+        return;
+    }
+
+    authBusy = true;
+    updateInterface();
+
+    try {
+
+        const data = await postJSON("/auth/login", {
+            username: username,
+            password: password
+        });
+
+        if (!data.ok) {
+            throw new Error(data.error);
+        }
+
+        sessionToken = data.token;
+        authenticatedUser = data.username;
+
+        usernameInput.value = authenticatedUser;
+        passwordInput.value = "";
+
+        statusText.textContent =
+            "Logged in as " + authenticatedUser;
+
+        clearConversations();
+
+    } catch (error) {
+
+        alert(error.message);
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
+    }
 }
 
 
@@ -57,30 +216,145 @@ function updateInterface() {
 // DISPLAY MESSAGE
 // =====================================
 
-function displayMessage(data) {
+function displayMessage(data, historical = false) {
+    if (!sessionToken || !data || !data.id) return;
+    if (data.sender !== authenticatedUser && data.receiver !== authenticatedUser) return;
+    if (displayedMessages.has(data.id)) return;
+    displayedMessages.add(data.id);
+    const partner = data.sender === authenticatedUser ? data.receiver : data.sender;
+    if (!conversations.has(partner)) conversations.set(partner, []);
+    conversations.get(partner).push(data);
+    if (!historical && data.sender !== authenticatedUser && partner !== activePartner) {
+        unreadCounts.set(partner, (unreadCounts.get(partner) || 0) + 1);
+    }
+    updateConversationList();
+    if (partner === activePartner) renderConversation();
+}
 
-    if (displayedMessages.has(data.id)) {
+function updateConversationList() {
+    conversationList.textContent = "";
+    for (const username of conversations.keys()) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "conversation-item";
+        button.disabled = !connected || authBusy;
+        if (username === activePartner) button.classList.add("active");
+        const name = document.createElement("span");
+        name.className = "conversation-name";
+        name.textContent = username;
+        button.appendChild(name);
+        const unread = unreadCounts.get(username) || 0;
+        if (unread > 0) {
+            const badge = document.createElement("span");
+            badge.className = "unread-badge";
+            badge.textContent = unread;
+            button.appendChild(badge);
+        }
+        button.addEventListener("click", () => openConversation(username));
+        conversationList.appendChild(button);
+    }
+}
+
+function openConversation(username) {
+    username = username.trim();
+    if (!connected || authBusy || !username) return;
+    if (activePartner !== username) messageInput.value = "";
+    activePartner = username;
+    receiverInput.value = username;
+    if (!conversations.has(username)) conversations.set(username, []);
+    unreadCounts.set(username, 0);
+    renderConversation();
+    updateInterface();
+    messageInput.focus();
+}
+
+function renderConversation() {
+    chatBox.textContent = "";
+    chatTitle.textContent = activePartner ? "Chat with " + activePartner : "Select a conversation";
+    const messages = [...(conversations.get(activePartner) || [])];
+    messages.sort((a,b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
+    if (!messages.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = activePartner ? "No messages yet. Start the conversation!" : "Select a chat or enter a recipient username.";
+        chatBox.appendChild(empty);
         return;
     }
+    messages.forEach(data => {
+        const element = document.createElement("div");
+        element.className = "message";
+        if (data.sender !== authenticatedUser) element.classList.add("received");
+        element.textContent = data.message;
+        const time = document.createElement("span");
+        time.className = "message-time";
+        const date = new Date(data.timestamp);
+        time.textContent = data.timestamp && !Number.isNaN(date.getTime()) ? date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
+        element.appendChild(time);
+        chatBox.appendChild(element);
+    });
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
 
-    displayedMessages.add(data.id);
+function clearConversations() {
+    pendingMessage = null;
+    displayedMessages.clear();
+    conversations.clear();
+    unreadCounts.clear();
+    activePartner = "";
+    receiverInput.value = "";
+    messageInput.value = "";
+    updateConversationList();
+    renderConversation();
+}
 
-    const element = document.createElement("div");
 
-    element.className = "message";
+// =====================================
+// EXPIRED SESSION
+// =====================================
 
-    if (data.sender !== usernameInput.value.trim()) {
-        element.classList.add("received");
+function resetAuthentication() {
+
+    connectionVersion++;
+
+    clearInterval(pollingTimer);
+    pollingTimer = null;
+
+    sessionToken = null;
+    authenticatedUser = null;
+
+    connected = false;
+    connecting = false;
+    activeProtocol = null;
+
+    socket.disconnect();
+
+    clearConversations();
+
+    passwordInput.value = "";
+    messageInput.value = "";
+    receiverInput.value = "";
+
+    statusText.textContent = "Not logged in";
+
+    updateInterface();
+}
+
+
+function handleSessionError(error) {
+
+    const message = String(error || "").toLowerCase();
+
+    if (message.includes("invalid or expired session") ||
+        message.includes("invalid session")) {
+
+        resetAuthentication();
+
+        alert("Your session is no longer valid. Please log in again.");
+
+        return true;
     }
 
-    element.textContent =
-        data.sender + " → " +
-        data.receiver + ": " +
-        data.message;
-
-    chatBox.appendChild(element);
-
-    chatBox.scrollTop = chatBox.scrollHeight;
+    return false;
 }
 
 
@@ -90,27 +364,26 @@ function displayMessage(data) {
 
 async function connectUser() {
 
-    if (connected || connecting) return;
+    if (connected || connecting || authBusy) return;
 
-    const username = usernameInput.value.trim();
-
-    if (!username) {
-        alert("Enter your username!");
+    if (!sessionToken) {
+        alert("Log in first!");
         return;
     }
 
     activeProtocol = protocolInput.value;
+
     connecting = true;
 
-    displayedMessages.clear();
-    chatBox.textContent = "";
+    const version = ++connectionVersion;
+
+    statusText.textContent = "Connecting...";
 
     updateInterface();
 
     // WebSocket connection
     if (activeProtocol === "websocket") {
 
-        statusText.textContent = "Connecting...";
         socket.connect();
 
     }
@@ -120,45 +393,46 @@ async function connectUser() {
 
         try {
 
-            const response = await fetch("/http/register", {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-                    username: username
-                })
+            const data = await postJSON("/http/register", {
+                token: sessionToken
             });
 
-            const data = await response.json();
+            if (version !== connectionVersion) return;
 
             if (!data.ok) {
                 throw new Error(data.error);
             }
 
-            sessionToken = data.token;
             connected = true;
 
             statusText.textContent =
-                "Online as " + username + " | HTTP";
+                "Online as " + authenticatedUser + " | HTTP";
 
-            // Retrieve messages every second
+            clearInterval(pollingTimer);
+
             pollingTimer = setInterval(pollMessages, 1000);
 
             pollMessages();
 
         } catch (error) {
 
-            alert(error.message);
-            statusText.textContent = "Not connected";
+            if (version !== connectionVersion) return;
+
+            if (!handleSessionError(error.message)) {
+
+                alert(error.message);
+
+                statusText.textContent =
+                    "Connection failed";
+            }
 
         } finally {
 
-            connecting = false;
-            updateInterface();
+            if (version === connectionVersion) {
+
+                connecting = false;
+                updateInterface();
+            }
         }
     }
 }
@@ -168,36 +442,57 @@ async function connectUser() {
 // WEBSOCKET REGISTRATION
 // =====================================
 
-socket.on("connect", function() {
+socket.on("connect", function () {
 
-    socket.emit("register", {
-        username: usernameInput.value.trim()
-    }, function(response) {
+    if (!sessionToken || activeProtocol !== "websocket") {
+
+        socket.disconnect();
+        return;
+    }
+
+    const version = connectionVersion;
+
+    connecting = true;
+    updateInterface();
+
+    socket.timeout(10000).emit("register", {
+
+        token: sessionToken
+
+    }, function (error, response) {
+
+        if (version !== connectionVersion) return;
 
         connecting = false;
 
-        if (!response.ok) {
-            alert(response.error);
-            socket.disconnect();
+        if (error || !response || !response.ok) {
+
+            const reason = error
+                ? "Registration timed out"
+                : response?.error || "Registration failed";
+
+            if (!handleSessionError(reason)) {
+
+                socket.disconnect();
+                alert(reason);
+            }
+
+            updateInterface();
             return;
         }
 
         connected = true;
 
         statusText.textContent =
-            "Online as " + usernameInput.value.trim() + " | WebSocket";
+            "Online as " + authenticatedUser + " | WebSocket";
 
-        // Display previous and missed messages
         if (Array.isArray(response.messages)) {
 
-            response.messages.forEach(displayMessage);
-
+            response.messages.forEach(data => displayMessage(data, true));
         }
 
         updateInterface();
-
     });
-
 });
 
 
@@ -205,399 +500,104 @@ socket.on("connect_error", function (error) {
 
     console.log("WebSocket connection error:", error);
 
+    if (!sessionToken || activeProtocol !== "websocket") return;
+
     connected = false;
-    connecting = true;
+    connecting = socket.active;
 
     statusText.textContent =
-        "Connection problem. Reconnecting...";
+        connecting
+            ? "Reconnecting..."
+            : "Connection failed: " + error.message;
 
     updateInterface();
-
 });
 
 
 // =====================================
 // HTTP POLLING
 // =====================================
-async function recoverHttpSession() {
-
-    try {
-
-        console.log("Attempting HTTP session recovery...");
-
-        const response = await fetch("/http/register", {
-
-            method: "POST",
-
-            headers: {
-                "Content-Type": "application/json"
-            },
-
-            body: JSON.stringify({
-                username: usernameInput.value.trim()
-            })
-
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || !data.ok) {
-            throw new Error(data.error || "Session recovery failed");
-        }
-
-        // Replace the expired session token
-        sessionToken = data.token;
-
-        connected = true;
-
-        statusText.textContent =
-            "Online as " + usernameInput.value.trim() + " | HTTP";
-
-        console.log("HTTP session recovered successfully");
-
-        updateInterface();
-
-        return true;
-
-    } catch (error) {
-
-        console.log("HTTP recovery failed:", error);
-
-        connected = false;
-        sessionToken = null;
-
-        clearInterval(pollingTimer);
-        pollingTimer = null;
-
-        statusText.textContent = "HTTP session recovery failed";
-
-        updateInterface();
-
-        return false;
-    }
-}
-
-
 async function pollMessages() {
-
-    if (!connected || !sessionToken || pollingBusy) {
-        return;
-    }
-
+    if (!connected || activeProtocol !== "http" || !sessionToken || pollingBusy) return;
     pollingBusy = true;
-
-    const currentToken = sessionToken;
-
+    const token = sessionToken, version = connectionVersion;
     const controller = new AbortController();
-
-    const timeoutId = setTimeout(() => {
-        controller.abort();
-    }, 5000);
-
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-
-        const response = await fetch("/http/messages", {
-
-            headers: {
-                "X-Session-Token": currentToken
-            },
-
-            cache: "no-store",
-            signal: controller.signal
-
-        });
-
-        // Session expired or server restarted
+        let response = await fetch("/http/messages", {headers:{"X-Session-Token":token}, cache:"no-store", signal:controller.signal});
+        if (version !== connectionVersion || token !== sessionToken) return;
         if (response.status === 401) {
-
-            await recoverHttpSession();
-
+            const recovery = await postJSON("/http/register", {token});
+            if (version !== connectionVersion || token !== sessionToken) return;
+            if (!recovery.ok) { if (!handleSessionError(recovery.error)) throw new Error(recovery.error); }
             return;
         }
-
-        if (!response.ok) {
-            throw new Error("HTTP polling failed: " + response.status);
-        }
-
+        if (!response.ok) throw new Error("Polling failed");
         const data = await response.json();
-
-        // Ignore responses belonging to an old session
-        if (currentToken !== sessionToken) {
-            return;
-        }
-
-        if (!data.ok) {
-            throw new Error(data.error || "Could not retrieve messages");
-        }
-
-        // Display messages without duplicates
-        data.messages.forEach(displayMessage);
-
-        // Restore online status after successful polling
-        statusText.textContent =
-            "Online as " + usernameInput.value.trim() + " | HTTP";
-
+        if (version !== connectionVersion || token !== sessionToken) return;
+        if (!data.ok) { handleSessionError(data.error); return; }
+        data.messages.forEach(m => displayMessage(m, false));
+        statusText.textContent = "Online as " + authenticatedUser + " | HTTP";
     } catch (error) {
-
-        console.log("Polling failed:", error);
-
-        statusText.textContent =
-            "Connection lost. Reconnecting...";
-
-    } finally {
-
-        clearTimeout(timeoutId);
-
-        pollingBusy = false;
-    }
+        if (version === connectionVersion) statusText.textContent = "Connection lost. Reconnecting...";
+    } finally { clearTimeout(timer); pollingBusy = false; }
 }
-
-
-
-// =====================================
-// SEND MESSAGE
-// =====================================
-
-
- // =====================================
- // CREATE UNIQUE MESSAGE ID
- // =====================================
 
 function createMessageId() {
-
-    if (window.crypto && window.crypto.randomUUID) {
-        return window.crypto.randomUUID();
-    }
-
-    return Date.now().toString(36) + "-" +
-        Math.random().toString(36).substring(2);
+    return window.crypto?.randomUUID?.() || Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
 }
-
-
-// =====================================
-// WEBSOCKET RETRY
-// =====================================
-
-async function sendWebSocketWithRetries(payload) {
-
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-
-        try {
-
-            const response = await new Promise((resolve, reject) => {
-
-                socket.timeout(5000).emit(
-                    "send_message",
-                    payload,
-                    function(error, response) {
-
-                        if (error) {
-                            reject(new Error("Acknowledgment timeout"));
-                        } else {
-                            resolve(response);
-                        }
-                    }
-                );
-
-            });
-
-            return response;
-
-        } catch (error) {
-
-            console.log(
-                "WebSocket attempt " + attempt + " failed:",
-                error
-            );
-
-            if (attempt === maxAttempts) {
-                throw error;
-            }
-        }
-    }
-}
-
-
-// =====================================
-// HTTP RETRY
-// =====================================
-
-async function sendHttpWithRetries(payload) {
-
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-
-        const controller = new AbortController();
-
-        const timeoutId = setTimeout(() => {
-            controller.abort();
-        }, 5000);
-
-        try {
-
-            const response = await fetch("/http/send", {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify(payload),
-
-                signal: controller.signal
-            });
-
-            const data = await response.json();
-
-            if (!response.ok && response.status >= 500) {
-                throw new Error("Server error: " + response.status);
-            }
-
-            return data;
-
-        } catch (error) {
-
-            console.log(
-                "HTTP attempt " + attempt + " failed:",
-                error
-            );
-
-            if (attempt === maxAttempts) {
-                throw error;
-            }
-
-        } finally {
-
-            clearTimeout(timeoutId);
-        }
-    }
-}
-
-
-// =====================================
-// SEND MESSAGE WITH RETRIES
-// =====================================
-
 
 async function sendMessage() {
-
-    if (!connected) {
-        alert("Connect first!");
-        return;
+    if (!connected || !sessionToken || authBusy || sendingMessage) return;
+    const receiver = activePartner, message = messageInput.value.trim();
+    if (!receiver || !message) return;
+    if (pendingMessage && (pendingMessage.receiver !== receiver || pendingMessage.message !== message)) {
+        alert("Retry your unconfirmed message first."); return;
     }
-
-    if (sendingMessage) {
-        return;
-    }
-
-    const receiver = receiverInput.value.trim();
-    const message = messageInput.value.trim();
-
-    if (!receiver || !message) {
-        alert("Fill in all fields!");
-        return;
-    }
-
-    // Reuse the pending message ID if this is a retry.
-    if (pendingMessage) {
-
-        if (
-            pendingMessage.receiver !== receiver ||
-            pendingMessage.message !== message
-        ) {
-            alert(
-                "You have an unconfirmed message. " +
-                "Please retry that message first."
-            );
-            return;
-        }
-
-    } else {
-
-        // Create a new message only when no message is pending.
-        pendingMessage = {
-            id: createMessageId(),
-            receiver: receiver,
-            message: message
-        };
-    }
-
-    sendingMessage = true;
-    updateInterface();
-
-    const payload = {
-        id: pendingMessage.id,
-        receiver: pendingMessage.receiver,
-        message: pendingMessage.message
-    };
-
+    if (!pendingMessage) pendingMessage = {id:createMessageId(), receiver, message};
+    const payload = {...pendingMessage}, token = sessionToken, version = connectionVersion, protocol = activeProtocol;
+    sendingMessage = true; updateInterface();
     try {
-
-        let response;
-
-        if (activeProtocol === "websocket") {
-
-            response = await sendWebSocketWithRetries(payload);
-
-        } else {
-
-            payload.token = sessionToken;
-
-            response = await sendHttpWithRetries(payload);
-        }
-
-        if (!response || !response.ok) {
-
-            // Explicit rejection means the server did not accept it.
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            if (version !== connectionVersion || token !== sessionToken) return;
+            let response;
+            try {
+                if (protocol === "websocket") {
+                    response = await new Promise((resolve,reject) => socket.timeout(5000).emit("send_message", payload, (err,data) => err ? reject(err) : resolve(data)));
+                } else {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 5000);
+                    try {
+                        const res = await fetch("/http/send", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...payload,token}), signal:controller.signal});
+                        if (res.status >= 500) throw new Error("Server error");
+                        response = await res.json();
+                    } finally { clearTimeout(timer); }
+                }
+                if (!response) throw new Error("Missing acknowledgment");
+            } catch (error) { if (attempt === 3) throw error; continue; }
+            if (version !== connectionVersion || token !== sessionToken) return;
+            if (!response.ok) { pendingMessage = null; if (!handleSessionError(response.error)) alert(response.error || "Message rejected"); return; }
+            displayMessage(response.data);
             pendingMessage = null;
-
-            alert(
-                response?.error || "Message was rejected"
-            );
-
+            if (activePartner === receiver && messageInput.value.trim() === message) messageInput.value = "";
             return;
         }
-
-        // Server confirmed successful storage.
-        displayMessage(response.data);
-
-        // Clear the pending message only after confirmation.
-        pendingMessage = null;
-
-        if (messageInput.value.trim() === message) {
-            messageInput.value = "";
-        }
-
     } catch (error) {
-
-        console.log("Message sending failed:", error);
-
-        // Keep pendingMessage so another click reuses its ID.
-        alert(
-            "Message could not be confirmed after 3 attempts. " +
-            "Click Send again to retry the same message."
-        );
-
-    } finally {
-
-        sendingMessage = false;
-        updateInterface();
-    }
+        if (version === connectionVersion) alert("Delivery unconfirmed. Click Send again to retry the same message.");
+    } finally { sendingMessage = false; updateInterface(); }
 }
-
-
 
 // =====================================
 // RECEIVE WEBSOCKET MESSAGE
 // =====================================
 
-socket.on("receive_message", displayMessage);
+socket.on("receive_message", function (data) {
 
+    if (sessionToken && activeProtocol === "websocket") {
 
+        displayMessage(data);
+    }
+});
 
 
 // =====================================
@@ -606,127 +606,111 @@ socket.on("receive_message", displayMessage);
 
 async function disconnectUser() {
 
-    if (activeProtocol === "websocket") {
+    connectionVersion++;
+
+    const protocol = activeProtocol;
+    const token = sessionToken;
+
+    connected = false;
+    connecting = true;
+    activeProtocol = null;
+
+    clearInterval(pollingTimer);
+    pollingTimer = null;
+
+    updateInterface();
+
+    if (protocol === "websocket") {
 
         socket.disconnect();
 
-    } else {
-
-        clearInterval(pollingTimer);
-
-        const token = sessionToken;
-
-        sessionToken = null;
-        connected = false;
+    } else if (protocol === "http" && token) {
 
         try {
 
-            await fetch("/http/disconnect", {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-                    token: token
-                })
+            await postJSON("/http/disconnect", {
+                token: token
             });
 
         } catch (error) {
 
-            console.log(error);
+            console.log("Disconnect failed:", error);
         }
     }
 
-    connected = false;
     connecting = false;
 
-    statusText.textContent = "Disconnected";
+    statusText.textContent = sessionToken
+        ? "Logged in as " + authenticatedUser + " | Disconnected"
+        : "Not logged in";
 
     updateInterface();
 }
 
 
-socket.on("disconnect", function (reason) {
-
+socket.on("disconnect", function(reason) {
+    if (activeProtocol !== "websocket" || !sessionToken) return;
     connected = false;
+    connecting = socket.active || reason === "io server disconnect";
+    statusText.textContent = connecting ? "Reconnecting..." : "Disconnected";
+    if (reason === "io server disconnect") socket.connect();
+    updateInterface();
+});
+window.addEventListener("offline", () => { if (activeProtocol === "http") statusText.textContent = "Connection lost. Reconnecting..."; });
+window.addEventListener("online", () => { if (activeProtocol === "http") pollMessages(); });
 
-    if (reason === "io client disconnect") {
+// =====================================
+// LOGOUT
+// =====================================
 
-        connecting = false;
-        statusText.textContent = "Disconnected";
+async function logoutAccount() {
 
-    } else {
+    if (!sessionToken || authBusy) return;
 
-        connecting = true;
-        statusText.textContent =
-            "Connection lost. Reconnecting...";
+    authBusy = true;
+    updateInterface();
 
-        // Socket.IO does not automatically reconnect
-        // after a server-initiated namespace disconnect.
-        if (reason === "io server disconnect") {
-            socket.connect();
+    const token = sessionToken;
+
+    try {
+
+        await disconnectUser();
+
+        const data = await postJSON("/auth/logout", {
+            token: token
+        });
+
+        if (!data.ok &&
+            data.error !== "Invalid session") {
+
+            throw new Error(data.error);
         }
+
+        resetAuthentication();
+
+        alert("Logged out successfully");
+
+    } catch (error) {
+
+        alert("Logout could not be confirmed. Please try again.");
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
     }
-
-    updateInterface();
-
-});
-
-
-
-// =====================================
-// HTTP NETWORK CONNECTION DETECTION
-// =====================================
-
-window.addEventListener("offline", function() {
-
-    // Ignore network events when using WebSocket
-    if (activeProtocol === "websocket") {
-        return;
-    }
-
-    if (activeProtocol === null) {
-        return;
-    }
-
-    console.log("HTTP network connection lost");
-
-    statusText.textContent =
-        "Connection lost. Reconnecting...";
-
-    updateInterface();
-
-});
-
-
-window.addEventListener("online", function() {
-
-    // Ignore network events when using WebSocket
-    if (activeProtocol === "websocket") {
-        return;
-    }
-
-    if (activeProtocol === null) {
-        return;
-    }
-
-    console.log("HTTP network connection restored");
-
-    statusText.textContent =
-        "Network restored. Recovering...";
-
-    // Immediately attempt to retrieve missed messages
-    pollMessages();
-
-});
+}
 
 
 // =====================================
 // BUTTON EVENTS
 // =====================================
+
+registerButton.addEventListener("click", registerAccount);
+
+loginButton.addEventListener("click", loginAccount);
+
+logoutButton.addEventListener("click", logoutAccount);
 
 connectButton.addEventListener("click", connectUser);
 
@@ -741,4 +725,16 @@ messageInput.addEventListener("keydown", function (event) {
     }
 });
 
+openChatButton.addEventListener("click", function () {
+    const username = receiverInput.value.trim();
+    if (!username) { alert("Enter a recipient username"); return; }
+    openConversation(username);
+});
+receiverInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") openChatButton.click();
+});
+passwordInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !loginButton.disabled) loginAccount();
+});
+renderConversation();
 updateInterface();
