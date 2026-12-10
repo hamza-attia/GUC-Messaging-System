@@ -1,3 +1,4 @@
+
 const socket = io({
     autoConnect: false,
     transports: ["websocket"],
@@ -6,8 +7,13 @@ const socket = io({
 
 const protocolInput = document.getElementById("protocol");
 const usernameInput = document.getElementById("username");
+const passwordInput = document.getElementById("password");
 const receiverInput = document.getElementById("receiver");
 const messageInput = document.getElementById("message");
+
+const registerButton = document.getElementById("register-btn");
+const loginButton = document.getElementById("login-btn");
+const logoutButton = document.getElementById("logout-btn");
 
 const connectButton = document.getElementById("connect-btn");
 const disconnectButton = document.getElementById("disconnect-btn");
@@ -17,14 +23,27 @@ const chatBox = document.getElementById("chat-box");
 const statusText = document.getElementById("status");
 
 let activeProtocol = null;
-let connected = false;
+let authenticatedUser = null;
 let sessionToken = null;
+
+let connected = false;
+let connecting = false;
+let authBusy = false;
+
 let pollingTimer = null;
 let pollingBusy = false;
-let connecting = false;
+let connectionVersion = 0;
 
-// Prevent displaying the same message twice
 const displayedMessages = new Set();
+const conversations = new Map();
+const unreadCounts = new Map();
+let activePartner = "";
+const authScreen = document.getElementById("auth-screen");
+const messagingScreen = document.getElementById("messaging-screen");
+const accountName = document.getElementById("account-name");
+const conversationList = document.getElementById("conversation-list");
+const chatTitle = document.getElementById("chat-title");
+const openChatButton = document.getElementById("open-chat-btn");
 
 
 // =====================================
@@ -33,13 +52,153 @@ const displayedMessages = new Set();
 
 function updateInterface() {
 
-    usernameInput.disabled = connected || connecting;
-    protocolInput.disabled = connected || connecting;
+    const loggedIn = Boolean(sessionToken);
+    authScreen.hidden = loggedIn;
+    messagingScreen.hidden = !loggedIn;
+    accountName.textContent = loggedIn ? "Welcome, " + authenticatedUser : "";
 
-    connectButton.disabled = connected || connecting;
-    disconnectButton.disabled = !connected;
+    usernameInput.disabled = loggedIn || authBusy;
+    passwordInput.disabled = loggedIn || authBusy;
 
-    sendButton.disabled = !connected;
+    registerButton.disabled = loggedIn || authBusy;
+    loginButton.disabled = loggedIn || authBusy;
+
+    logoutButton.disabled =
+        !loggedIn || authBusy || connecting;
+
+    protocolInput.disabled =
+        !loggedIn || connected || connecting || authBusy;
+
+    connectButton.disabled =
+        !loggedIn || connected || connecting || authBusy;
+
+    disconnectButton.disabled = !connected || authBusy;
+
+    receiverInput.disabled = !connected || authBusy;
+    openChatButton.disabled = !connected || authBusy;
+    messageInput.disabled = !connected || authBusy || !activePartner;
+    sendButton.disabled = !connected || authBusy || !activePartner;
+    updateConversationList();
+}
+
+
+// =====================================
+// HTTP API HELPER
+// =====================================
+
+async function postJSON(url, body) {
+
+    const response = await fetch(url, {
+
+        method: "POST",
+
+        headers: {
+            "Content-Type": "application/json"
+        },
+
+        body: JSON.stringify(body)
+    });
+
+    return await response.json();
+}
+
+
+// =====================================
+// REGISTER ACCOUNT
+// =====================================
+
+async function registerAccount() {
+
+    if (sessionToken || authBusy) return;
+
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+
+    if (!username || !password) {
+        alert("Enter your username and password");
+        return;
+    }
+
+    authBusy = true;
+    updateInterface();
+
+    try {
+
+        const data = await postJSON("/auth/register", {
+            username: username,
+            password: password
+        });
+
+        if (!data.ok) {
+            throw new Error(data.error);
+        }
+
+        alert("Account created successfully. You can now log in.");
+
+        statusText.textContent = "Account registered";
+
+    } catch (error) {
+
+        alert(error.message);
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
+    }
+}
+
+
+// =====================================
+// LOGIN
+// =====================================
+
+async function loginAccount() {
+
+    if (sessionToken || authBusy) return;
+
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+
+    if (!username || !password) {
+        alert("Enter your username and password");
+        return;
+    }
+
+    authBusy = true;
+    updateInterface();
+
+    try {
+
+        const data = await postJSON("/auth/login", {
+            username: username,
+            password: password
+        });
+
+        if (!data.ok) {
+            throw new Error(data.error);
+        }
+
+        sessionToken = data.token;
+        authenticatedUser = data.username;
+
+        usernameInput.value = authenticatedUser;
+        passwordInput.value = "";
+
+        statusText.textContent =
+            "Logged in as " + authenticatedUser;
+
+        clearConversations();
+
+    } catch (error) {
+
+        alert(error.message);
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
+    }
 }
 
 
@@ -47,30 +206,144 @@ function updateInterface() {
 // DISPLAY MESSAGE
 // =====================================
 
-function displayMessage(data) {
+function displayMessage(data, historical = false) {
+    if (!sessionToken || !data || !data.id) return;
+    if (data.sender !== authenticatedUser && data.receiver !== authenticatedUser) return;
+    if (displayedMessages.has(data.id)) return;
+    displayedMessages.add(data.id);
+    const partner = data.sender === authenticatedUser ? data.receiver : data.sender;
+    if (!conversations.has(partner)) conversations.set(partner, []);
+    conversations.get(partner).push(data);
+    if (!historical && data.sender !== authenticatedUser && partner !== activePartner) {
+        unreadCounts.set(partner, (unreadCounts.get(partner) || 0) + 1);
+    }
+    updateConversationList();
+    if (partner === activePartner) renderConversation();
+}
 
-    if (displayedMessages.has(data.id)) {
+function updateConversationList() {
+    conversationList.textContent = "";
+    for (const username of conversations.keys()) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "conversation-item";
+        button.disabled = !connected || authBusy;
+        if (username === activePartner) button.classList.add("active");
+        const name = document.createElement("span");
+        name.className = "conversation-name";
+        name.textContent = username;
+        button.appendChild(name);
+        const unread = unreadCounts.get(username) || 0;
+        if (unread > 0) {
+            const badge = document.createElement("span");
+            badge.className = "unread-badge";
+            badge.textContent = unread;
+            button.appendChild(badge);
+        }
+        button.addEventListener("click", () => openConversation(username));
+        conversationList.appendChild(button);
+    }
+}
+
+function openConversation(username) {
+    username = username.trim();
+    if (!connected || authBusy || !username) return;
+    if (activePartner !== username) messageInput.value = "";
+    activePartner = username;
+    receiverInput.value = username;
+    if (!conversations.has(username)) conversations.set(username, []);
+    unreadCounts.set(username, 0);
+    renderConversation();
+    updateInterface();
+    messageInput.focus();
+}
+
+function renderConversation() {
+    chatBox.textContent = "";
+    chatTitle.textContent = activePartner ? "Chat with " + activePartner : "Select a conversation";
+    const messages = [...(conversations.get(activePartner) || [])];
+    messages.sort((a,b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
+    if (!messages.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = activePartner ? "No messages yet. Start the conversation!" : "Select a chat or enter a recipient username.";
+        chatBox.appendChild(empty);
         return;
     }
+    messages.forEach(data => {
+        const element = document.createElement("div");
+        element.className = "message";
+        if (data.sender !== authenticatedUser) element.classList.add("received");
+        element.textContent = data.message;
+        const time = document.createElement("span");
+        time.className = "message-time";
+        const date = new Date(data.timestamp);
+        time.textContent = data.timestamp && !Number.isNaN(date.getTime()) ? date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
+        element.appendChild(time);
+        chatBox.appendChild(element);
+    });
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
 
-    displayedMessages.add(data.id);
+function clearConversations() {
+    displayedMessages.clear();
+    conversations.clear();
+    unreadCounts.clear();
+    activePartner = "";
+    receiverInput.value = "";
+    messageInput.value = "";
+    updateConversationList();
+    renderConversation();
+}
 
-    const element = document.createElement("div");
 
-    element.className = "message";
+// =====================================
+// EXPIRED SESSION
+// =====================================
 
-    if (data.sender !== usernameInput.value.trim()) {
-        element.classList.add("received");
+function resetAuthentication() {
+
+    connectionVersion++;
+
+    clearInterval(pollingTimer);
+    pollingTimer = null;
+
+    sessionToken = null;
+    authenticatedUser = null;
+
+    connected = false;
+    connecting = false;
+    activeProtocol = null;
+
+    socket.disconnect();
+
+    clearConversations();
+
+    passwordInput.value = "";
+    messageInput.value = "";
+    receiverInput.value = "";
+
+    statusText.textContent = "Not logged in";
+
+    updateInterface();
+}
+
+
+function handleSessionError(error) {
+
+    const message = String(error || "").toLowerCase();
+
+    if (message.includes("invalid or expired session") ||
+        message.includes("invalid session")) {
+
+        resetAuthentication();
+
+        alert("Your session is no longer valid. Please log in again.");
+
+        return true;
     }
 
-    element.textContent =
-        data.sender + " → " +
-        data.receiver + ": " +
-        data.message;
-
-    chatBox.appendChild(element);
-
-    chatBox.scrollTop = chatBox.scrollHeight;
+    return false;
 }
 
 
@@ -80,27 +353,26 @@ function displayMessage(data) {
 
 async function connectUser() {
 
-    if (connected || connecting) return;
+    if (connected || connecting || authBusy) return;
 
-    const username = usernameInput.value.trim();
-
-    if (!username) {
-        alert("Enter your username!");
+    if (!sessionToken) {
+        alert("Log in first!");
         return;
     }
 
     activeProtocol = protocolInput.value;
+
     connecting = true;
 
-    displayedMessages.clear();
-    chatBox.textContent = "";
+    const version = ++connectionVersion;
+
+    statusText.textContent = "Connecting...";
 
     updateInterface();
 
     // WebSocket connection
     if (activeProtocol === "websocket") {
 
-        statusText.textContent = "Connecting...";
         socket.connect();
 
     }
@@ -110,45 +382,46 @@ async function connectUser() {
 
         try {
 
-            const response = await fetch("/http/register", {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-                    username: username
-                })
+            const data = await postJSON("/http/register", {
+                token: sessionToken
             });
 
-            const data = await response.json();
+            if (version !== connectionVersion) return;
 
             if (!data.ok) {
                 throw new Error(data.error);
             }
 
-            sessionToken = data.token;
             connected = true;
 
             statusText.textContent =
-                "Online as " + username + " | HTTP";
+                "Online as " + authenticatedUser + " | HTTP";
 
-            // Retrieve messages every second
+            clearInterval(pollingTimer);
+
             pollingTimer = setInterval(pollMessages, 1000);
 
             pollMessages();
 
         } catch (error) {
 
-            alert(error.message);
-            statusText.textContent = "Not connected";
+            if (version !== connectionVersion) return;
+
+            if (!handleSessionError(error.message)) {
+
+                alert(error.message);
+
+                statusText.textContent =
+                    "Connection failed";
+            }
 
         } finally {
 
-            connecting = false;
-            updateInterface();
+            if (version === connectionVersion) {
+
+                connecting = false;
+                updateInterface();
+            }
         }
     }
 }
@@ -158,36 +431,57 @@ async function connectUser() {
 // WEBSOCKET REGISTRATION
 // =====================================
 
-socket.on("connect", function() {
+socket.on("connect", function () {
 
-    socket.emit("register", {
-        username: usernameInput.value.trim()
-    }, function(response) {
+    if (!sessionToken || activeProtocol !== "websocket") {
+
+        socket.disconnect();
+        return;
+    }
+
+    const version = connectionVersion;
+
+    connecting = true;
+    updateInterface();
+
+    socket.timeout(10000).emit("register", {
+
+        token: sessionToken
+
+    }, function (error, response) {
+
+        if (version !== connectionVersion) return;
 
         connecting = false;
 
-        if (!response.ok) {
-            alert(response.error);
-            socket.disconnect();
+        if (error || !response || !response.ok) {
+
+            const reason = error
+                ? "Registration timed out"
+                : response?.error || "Registration failed";
+
+            if (!handleSessionError(reason)) {
+
+                socket.disconnect();
+                alert(reason);
+            }
+
+            updateInterface();
             return;
         }
 
         connected = true;
 
         statusText.textContent =
-            "Online as " + usernameInput.value.trim() + " | WebSocket";
+            "Online as " + authenticatedUser + " | WebSocket";
 
-        // Display previous and missed messages
         if (Array.isArray(response.messages)) {
 
-            response.messages.forEach(displayMessage);
-
+            response.messages.forEach(data => displayMessage(data, true));
         }
 
         updateInterface();
-
     });
-
 });
 
 
@@ -195,17 +489,18 @@ socket.on("connect_error", function (error) {
 
     console.log("WebSocket error:", error);
 
-    socket.disconnect();
+    if (!sessionToken || activeProtocol !== "websocket") return;
 
-    connecting = false;
     connected = false;
 
+    connecting = socket.active;
+
     statusText.textContent =
-        "Connection failed: " + error.message;
+        connecting
+            ? "Reconnecting..."
+            : "Connection failed: " + error.message;
 
     updateInterface();
-
-    alert("WebSocket error: " + error.message);
 });
 
 
@@ -215,11 +510,15 @@ socket.on("connect_error", function (error) {
 
 async function pollMessages() {
 
-    if (!connected || !sessionToken || pollingBusy) return;
+    if (!connected ||
+        activeProtocol !== "http" ||
+        !sessionToken ||
+        pollingBusy) return;
 
     pollingBusy = true;
 
     const currentToken = sessionToken;
+    const version = connectionVersion;
 
     try {
 
@@ -234,10 +533,16 @@ async function pollMessages() {
 
         const data = await response.json();
 
-        if (currentToken !== sessionToken) return;
+        if (version !== connectionVersion ||
+            currentToken !== sessionToken) return;
 
         if (data.ok) {
-            data.messages.forEach(displayMessage);
+
+            data.messages.forEach(message => displayMessage(message, false));
+
+        } else {
+
+            handleSessionError(data.error);
         }
 
     } catch (error) {
@@ -257,12 +562,12 @@ async function pollMessages() {
 
 async function sendMessage() {
 
-    if (!connected) {
+    if (!connected || !sessionToken || authBusy) {
         alert("Connect first!");
         return;
     }
 
-    const receiver = receiverInput.value.trim();
+    const receiver = activePartner;
     const message = messageInput.value.trim();
 
     if (!receiver || !message) {
@@ -270,25 +575,42 @@ async function sendMessage() {
         return;
     }
 
+    const version = connectionVersion;
+
     // Send using WebSocket
     if (activeProtocol === "websocket") {
 
-        socket.emit("send_message", {
+        socket.timeout(10000).emit("send_message", {
 
             receiver: receiver,
             message: message
 
-        }, function (response) {
+        }, function (error, response) {
 
-            if (!response.ok) {
-                alert(response.error);
+            if (version !== connectionVersion) return;
+
+            if (error) {
+
+                alert("Delivery not confirmed. Check your chat history.");
                 return;
             }
 
-            if (messageInput.value.trim() === message) {
+            if (!response.ok) {
+
+                if (!handleSessionError(response.error)) {
+                    alert(response.error);
+                }
+
+                return;
+            }
+
+            displayMessage(response.data);
+
+            if (activePartner === receiver && messageInput.value.trim() === message) {
                 messageInput.value = "";
             }
         });
+
     }
 
     // Send using HTTP
@@ -296,38 +618,35 @@ async function sendMessage() {
 
         try {
 
-            const response = await fetch("/http/send", {
+            const data = await postJSON("/http/send", {
 
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-
-                    token: sessionToken,
-                    receiver: receiver,
-                    message: message
-                })
+                token: sessionToken,
+                receiver: receiver,
+                message: message
             });
 
-            const data = await response.json();
+            if (version !== connectionVersion) return;
 
             if (!data.ok) {
-                alert(data.error);
+
+                if (!handleSessionError(data.error)) {
+                    alert(data.error);
+                }
+
                 return;
             }
 
             displayMessage(data.data);
 
-            if (messageInput.value.trim() === message) {
+            if (activePartner === receiver && messageInput.value.trim() === message) {
                 messageInput.value = "";
             }
 
         } catch (error) {
 
-            alert("Could not send message");
+            if (version === connectionVersion) {
+                alert("Delivery not confirmed. Check your chat history.");
+            }
         }
     }
 }
@@ -337,9 +656,13 @@ async function sendMessage() {
 // RECEIVE WEBSOCKET MESSAGE
 // =====================================
 
-socket.on("receive_message", displayMessage);
+socket.on("receive_message", function (data) {
 
+    if (sessionToken && activeProtocol === "websocket") {
 
+        displayMessage(data);
+    }
+});
 
 
 // =====================================
@@ -348,44 +671,43 @@ socket.on("receive_message", displayMessage);
 
 async function disconnectUser() {
 
-    if (activeProtocol === "websocket") {
+    connectionVersion++;
+
+    const protocol = activeProtocol;
+    const token = sessionToken;
+
+    connected = false;
+    connecting = true;
+    activeProtocol = null;
+
+    clearInterval(pollingTimer);
+    pollingTimer = null;
+
+    updateInterface();
+
+    if (protocol === "websocket") {
 
         socket.disconnect();
 
-    } else {
-
-        clearInterval(pollingTimer);
-
-        const token = sessionToken;
-
-        sessionToken = null;
-        connected = false;
+    } else if (protocol === "http" && token) {
 
         try {
 
-            await fetch("/http/disconnect", {
-
-                method: "POST",
-
-                headers: {
-                    "Content-Type": "application/json"
-                },
-
-                body: JSON.stringify({
-                    token: token
-                })
+            await postJSON("/http/disconnect", {
+                token: token
             });
 
         } catch (error) {
 
-            console.log(error);
+            console.log("Disconnect failed:", error);
         }
     }
 
-    connected = false;
     connecting = false;
 
-    statusText.textContent = "Disconnected";
+    statusText.textContent = sessionToken
+        ? "Logged in as " + authenticatedUser + " | Disconnected"
+        : "Not logged in";
 
     updateInterface();
 }
@@ -394,17 +716,72 @@ async function disconnectUser() {
 socket.on("disconnect", function () {
 
     connected = false;
-    connecting = false;
 
-    statusText.textContent = "Disconnected";
+    if (activeProtocol === "websocket" && sessionToken) {
+
+        connecting = socket.active;
+
+        statusText.textContent = connecting
+            ? "Reconnecting..."
+            : "Disconnected";
+    }
 
     updateInterface();
 });
 
 
 // =====================================
+// LOGOUT
+// =====================================
+
+async function logoutAccount() {
+
+    if (!sessionToken || authBusy) return;
+
+    authBusy = true;
+    updateInterface();
+
+    const token = sessionToken;
+
+    try {
+
+        await disconnectUser();
+
+        const data = await postJSON("/auth/logout", {
+            token: token
+        });
+
+        if (!data.ok &&
+            data.error !== "Invalid session") {
+
+            throw new Error(data.error);
+        }
+
+        resetAuthentication();
+
+        alert("Logged out successfully");
+
+    } catch (error) {
+
+        alert("Logout could not be confirmed. Please try again.");
+
+    } finally {
+
+        authBusy = false;
+        updateInterface();
+    }
+}
+
+
+// =====================================
 // BUTTON EVENTS
 // =====================================
+
+registerButton.addEventListener("click", registerAccount);
+
+loginButton.addEventListener("click", loginAccount);
+
+logoutButton.addEventListener("click", logoutAccount);
 
 connectButton.addEventListener("click", connectUser);
 
@@ -419,4 +796,16 @@ messageInput.addEventListener("keydown", function (event) {
     }
 });
 
+openChatButton.addEventListener("click", function () {
+    const username = receiverInput.value.trim();
+    if (!username) { alert("Enter a recipient username"); return; }
+    openConversation(username);
+});
+receiverInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") openChatButton.click();
+});
+passwordInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !loginButton.disabled) loginAccount();
+});
+renderConversation();
 updateInterface();
