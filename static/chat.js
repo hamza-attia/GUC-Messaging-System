@@ -2,7 +2,13 @@
 const socket = io({
     autoConnect: false,
     transports: ["websocket"],
-    timeout: 60000
+    timeout: 20000,
+
+    // Automatic reconnection settings
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000
 });
 
 const protocolInput = document.getElementById("protocol");
@@ -45,6 +51,10 @@ const conversationList = document.getElementById("conversation-list");
 const chatTitle = document.getElementById("chat-title");
 const openChatButton = document.getElementById("open-chat-btn");
 
+// Preserve message identity across manual retries
+let pendingMessage = null;
+let sendingMessage = false;
+
 
 // =====================================
 // UPDATE INTERFACE
@@ -72,12 +82,12 @@ function updateInterface() {
     connectButton.disabled =
         !loggedIn || connected || connecting || authBusy;
 
-    disconnectButton.disabled = !connected || authBusy;
+    disconnectButton.disabled = !(connected || connecting) || authBusy;
 
     receiverInput.disabled = !connected || authBusy;
     openChatButton.disabled = !connected || authBusy;
     messageInput.disabled = !connected || authBusy || !activePartner;
-    sendButton.disabled = !connected || authBusy || !activePartner;
+    sendButton.disabled = !connected || authBusy || !activePartner || sendingMessage;
     updateConversationList();
 }
 
@@ -286,6 +296,7 @@ function renderConversation() {
 }
 
 function clearConversations() {
+    pendingMessage = null;
     displayedMessages.clear();
     conversations.clear();
     unreadCounts.clear();
@@ -487,12 +498,11 @@ socket.on("connect", function () {
 
 socket.on("connect_error", function (error) {
 
-    console.log("WebSocket error:", error);
+    console.log("WebSocket connection error:", error);
 
     if (!sessionToken || activeProtocol !== "websocket") return;
 
     connected = false;
-
     connecting = socket.active;
 
     statusText.textContent =
@@ -507,150 +517,75 @@ socket.on("connect_error", function (error) {
 // =====================================
 // HTTP POLLING
 // =====================================
-
 async function pollMessages() {
-
-    if (!connected ||
-        activeProtocol !== "http" ||
-        !sessionToken ||
-        pollingBusy) return;
-
+    if (!connected || activeProtocol !== "http" || !sessionToken || pollingBusy) return;
     pollingBusy = true;
-
-    const currentToken = sessionToken;
-    const version = connectionVersion;
-
+    const token = sessionToken, version = connectionVersion;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-
-        const response = await fetch("/http/messages", {
-
-            headers: {
-                "X-Session-Token": currentToken
-            },
-
-            cache: "no-store"
-        });
-
-        const data = await response.json();
-
-        if (version !== connectionVersion ||
-            currentToken !== sessionToken) return;
-
-        if (data.ok) {
-
-            data.messages.forEach(message => displayMessage(message, false));
-
-        } else {
-
-            handleSessionError(data.error);
+        let response = await fetch("/http/messages", {headers:{"X-Session-Token":token}, cache:"no-store", signal:controller.signal});
+        if (version !== connectionVersion || token !== sessionToken) return;
+        if (response.status === 401) {
+            const recovery = await postJSON("/http/register", {token});
+            if (version !== connectionVersion || token !== sessionToken) return;
+            if (!recovery.ok) { if (!handleSessionError(recovery.error)) throw new Error(recovery.error); }
+            return;
         }
-
+        if (!response.ok) throw new Error("Polling failed");
+        const data = await response.json();
+        if (version !== connectionVersion || token !== sessionToken) return;
+        if (!data.ok) { handleSessionError(data.error); return; }
+        data.messages.forEach(m => displayMessage(m, false));
+        statusText.textContent = "Online as " + authenticatedUser + " | HTTP";
     } catch (error) {
-
-        console.log("Polling failed:", error);
-
-    } finally {
-
-        pollingBusy = false;
-    }
+        if (version === connectionVersion) statusText.textContent = "Connection lost. Reconnecting...";
+    } finally { clearTimeout(timer); pollingBusy = false; }
 }
 
-
-// =====================================
-// SEND MESSAGE
-// =====================================
+function createMessageId() {
+    return window.crypto?.randomUUID?.() || Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+}
 
 async function sendMessage() {
-
-    if (!connected || !sessionToken || authBusy) {
-        alert("Connect first!");
-        return;
+    if (!connected || !sessionToken || authBusy || sendingMessage) return;
+    const receiver = activePartner, message = messageInput.value.trim();
+    if (!receiver || !message) return;
+    if (pendingMessage && (pendingMessage.receiver !== receiver || pendingMessage.message !== message)) {
+        alert("Retry your unconfirmed message first."); return;
     }
-
-    const receiver = activePartner;
-    const message = messageInput.value.trim();
-
-    if (!receiver || !message) {
-        alert("Fill in all fields!");
-        return;
-    }
-
-    const version = connectionVersion;
-
-    // Send using WebSocket
-    if (activeProtocol === "websocket") {
-
-        socket.timeout(10000).emit("send_message", {
-
-            receiver: receiver,
-            message: message
-
-        }, function (error, response) {
-
-            if (version !== connectionVersion) return;
-
-            if (error) {
-
-                alert("Delivery not confirmed. Check your chat history.");
-                return;
-            }
-
-            if (!response.ok) {
-
-                if (!handleSessionError(response.error)) {
-                    alert(response.error);
+    if (!pendingMessage) pendingMessage = {id:createMessageId(), receiver, message};
+    const payload = {...pendingMessage}, token = sessionToken, version = connectionVersion, protocol = activeProtocol;
+    sendingMessage = true; updateInterface();
+    try {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            if (version !== connectionVersion || token !== sessionToken) return;
+            let response;
+            try {
+                if (protocol === "websocket") {
+                    response = await new Promise((resolve,reject) => socket.timeout(5000).emit("send_message", payload, (err,data) => err ? reject(err) : resolve(data)));
+                } else {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 5000);
+                    try {
+                        const res = await fetch("/http/send", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({...payload,token}), signal:controller.signal});
+                        if (res.status >= 500) throw new Error("Server error");
+                        response = await res.json();
+                    } finally { clearTimeout(timer); }
                 }
-
-                return;
-            }
-
+                if (!response) throw new Error("Missing acknowledgment");
+            } catch (error) { if (attempt === 3) throw error; continue; }
+            if (version !== connectionVersion || token !== sessionToken) return;
+            if (!response.ok) { pendingMessage = null; if (!handleSessionError(response.error)) alert(response.error || "Message rejected"); return; }
             displayMessage(response.data);
-
-            if (activePartner === receiver && messageInput.value.trim() === message) {
-                messageInput.value = "";
-            }
-        });
-
-    }
-
-    // Send using HTTP
-    else {
-
-        try {
-
-            const data = await postJSON("/http/send", {
-
-                token: sessionToken,
-                receiver: receiver,
-                message: message
-            });
-
-            if (version !== connectionVersion) return;
-
-            if (!data.ok) {
-
-                if (!handleSessionError(data.error)) {
-                    alert(data.error);
-                }
-
-                return;
-            }
-
-            displayMessage(data.data);
-
-            if (activePartner === receiver && messageInput.value.trim() === message) {
-                messageInput.value = "";
-            }
-
-        } catch (error) {
-
-            if (version === connectionVersion) {
-                alert("Delivery not confirmed. Check your chat history.");
-            }
+            pendingMessage = null;
+            if (activePartner === receiver && messageInput.value.trim() === message) messageInput.value = "";
+            return;
         }
-    }
+    } catch (error) {
+        if (version === connectionVersion) alert("Delivery unconfirmed. Click Send again to retry the same message.");
+    } finally { sendingMessage = false; updateInterface(); }
 }
-
 
 // =====================================
 // RECEIVE WEBSOCKET MESSAGE
@@ -713,22 +648,16 @@ async function disconnectUser() {
 }
 
 
-socket.on("disconnect", function () {
-
+socket.on("disconnect", function(reason) {
+    if (activeProtocol !== "websocket" || !sessionToken) return;
     connected = false;
-
-    if (activeProtocol === "websocket" && sessionToken) {
-
-        connecting = socket.active;
-
-        statusText.textContent = connecting
-            ? "Reconnecting..."
-            : "Disconnected";
-    }
-
+    connecting = socket.active || reason === "io server disconnect";
+    statusText.textContent = connecting ? "Reconnecting..." : "Disconnected";
+    if (reason === "io server disconnect") socket.connect();
     updateInterface();
 });
-
+window.addEventListener("offline", () => { if (activeProtocol === "http") statusText.textContent = "Connection lost. Reconnecting..."; });
+window.addEventListener("online", () => { if (activeProtocol === "http") pollMessages(); });
 
 // =====================================
 // LOGOUT
