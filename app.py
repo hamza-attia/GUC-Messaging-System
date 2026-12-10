@@ -4,6 +4,8 @@ from flask_socketio import SocketIO
 from threading import RLock
 from uuid import uuid4
 from datetime import datetime
+import time
+from stats import record_message, get_statistics
 from auth import (
     initialize_users_table,
     register_user,
@@ -134,11 +136,12 @@ def auth_logout():
 # SHARED MESSAGE HANDLING
 # =====================================
 
-
-def process_message(sender, receiver, message):
+def process_message(sender, receiver, message, protocol):
 
     if not sender or not receiver or not message:
         return {"ok": False, "error": "Invalid message"}
+
+    start_time = time.perf_counter()
 
     with lock:
 
@@ -152,6 +155,9 @@ def process_message(sender, receiver, message):
 
         # Save message permanently in SQLite
         save_message(message_data)
+
+        processing_time = time.perf_counter() - start_time
+        record_message(protocol, processing_time)
 
         print(f"{sender} -> {receiver}: {message}")
 
@@ -282,7 +288,7 @@ def handle_message(data):
                 "error": "Receiver does not exist"
             }
 
-        return process_message(sender, receiver, message)
+        return process_message(sender, receiver, message, "WebSocket")
 
 
 
@@ -403,9 +409,7 @@ def http_send():
                 "error": "Receiver does not exist"
             }), 404
 
-        result = process_message(
-            sender, receiver, message
-        )
+        result = process_message(sender, receiver, message, "HTTP")
 
         return jsonify(result)
 
@@ -463,7 +467,25 @@ def http_disconnect():
 
     return jsonify({"ok": True})
 
+# =====================================
+# SERVER STATISTICS DASHBOARD
+# =====================================
 
+@app.route("/dashboard")
+def dashboard():
+    return render_template("dashboard.html")
+
+
+@app.route("/stats")
+def server_stats():
+    with lock:
+        stats = get_statistics(
+            websocket_users=connected_users,
+            http_users=http_users,
+            stored_messages=count_messages()
+        )
+
+    return jsonify(stats)
 # =====================================
 # RUN SERVER
 # =====================================
