@@ -35,6 +35,15 @@ let pollingBusy = false;
 let connectionVersion = 0;
 
 const displayedMessages = new Set();
+const conversations = new Map();
+const unreadCounts = new Map();
+let activePartner = "";
+const authScreen = document.getElementById("auth-screen");
+const messagingScreen = document.getElementById("messaging-screen");
+const accountName = document.getElementById("account-name");
+const conversationList = document.getElementById("conversation-list");
+const chatTitle = document.getElementById("chat-title");
+const openChatButton = document.getElementById("open-chat-btn");
 
 
 // =====================================
@@ -44,6 +53,9 @@ const displayedMessages = new Set();
 function updateInterface() {
 
     const loggedIn = Boolean(sessionToken);
+    authScreen.hidden = loggedIn;
+    messagingScreen.hidden = !loggedIn;
+    accountName.textContent = loggedIn ? "Welcome, " + authenticatedUser : "";
 
     usernameInput.disabled = loggedIn || authBusy;
     passwordInput.disabled = loggedIn || authBusy;
@@ -63,8 +75,10 @@ function updateInterface() {
     disconnectButton.disabled = !connected || authBusy;
 
     receiverInput.disabled = !connected || authBusy;
-    messageInput.disabled = !connected || authBusy;
-    sendButton.disabled = !connected || authBusy;
+    openChatButton.disabled = !connected || authBusy;
+    messageInput.disabled = !connected || authBusy || !activePartner;
+    sendButton.disabled = !connected || authBusy || !activePartner;
+    updateConversationList();
 }
 
 
@@ -174,8 +188,7 @@ async function loginAccount() {
         statusText.textContent =
             "Logged in as " + authenticatedUser;
 
-        displayedMessages.clear();
-        chatBox.textContent = "";
+        clearConversations();
 
     } catch (error) {
 
@@ -193,35 +206,94 @@ async function loginAccount() {
 // DISPLAY MESSAGE
 // =====================================
 
-function displayMessage(data) {
-
+function displayMessage(data, historical = false) {
     if (!sessionToken || !data || !data.id) return;
+    if (data.sender !== authenticatedUser && data.receiver !== authenticatedUser) return;
+    if (displayedMessages.has(data.id)) return;
+    displayedMessages.add(data.id);
+    const partner = data.sender === authenticatedUser ? data.receiver : data.sender;
+    if (!conversations.has(partner)) conversations.set(partner, []);
+    conversations.get(partner).push(data);
+    if (!historical && data.sender !== authenticatedUser && partner !== activePartner) {
+        unreadCounts.set(partner, (unreadCounts.get(partner) || 0) + 1);
+    }
+    updateConversationList();
+    if (partner === activePartner) renderConversation();
+}
 
-    if (data.sender !== authenticatedUser &&
-        data.receiver !== authenticatedUser) {
+function updateConversationList() {
+    conversationList.textContent = "";
+    for (const username of conversations.keys()) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "conversation-item";
+        button.disabled = !connected || authBusy;
+        if (username === activePartner) button.classList.add("active");
+        const name = document.createElement("span");
+        name.className = "conversation-name";
+        name.textContent = username;
+        button.appendChild(name);
+        const unread = unreadCounts.get(username) || 0;
+        if (unread > 0) {
+            const badge = document.createElement("span");
+            badge.className = "unread-badge";
+            badge.textContent = unread;
+            button.appendChild(badge);
+        }
+        button.addEventListener("click", () => openConversation(username));
+        conversationList.appendChild(button);
+    }
+}
+
+function openConversation(username) {
+    username = username.trim();
+    if (!connected || authBusy || !username) return;
+    if (activePartner !== username) messageInput.value = "";
+    activePartner = username;
+    receiverInput.value = username;
+    if (!conversations.has(username)) conversations.set(username, []);
+    unreadCounts.set(username, 0);
+    renderConversation();
+    updateInterface();
+    messageInput.focus();
+}
+
+function renderConversation() {
+    chatBox.textContent = "";
+    chatTitle.textContent = activePartner ? "Chat with " + activePartner : "Select a conversation";
+    const messages = [...(conversations.get(activePartner) || [])];
+    messages.sort((a,b) => String(a.timestamp || "").localeCompare(String(b.timestamp || "")));
+    if (!messages.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = activePartner ? "No messages yet. Start the conversation!" : "Select a chat or enter a recipient username.";
+        chatBox.appendChild(empty);
         return;
     }
-
-    if (displayedMessages.has(data.id)) return;
-
-    displayedMessages.add(data.id);
-
-    const element = document.createElement("div");
-
-    element.className = "message";
-
-    if (data.sender !== authenticatedUser) {
-        element.classList.add("received");
-    }
-
-    element.textContent =
-        data.sender + " → " +
-        data.receiver + ": " +
-        data.message;
-
-    chatBox.appendChild(element);
-
+    messages.forEach(data => {
+        const element = document.createElement("div");
+        element.className = "message";
+        if (data.sender !== authenticatedUser) element.classList.add("received");
+        element.textContent = data.message;
+        const time = document.createElement("span");
+        time.className = "message-time";
+        const date = new Date(data.timestamp);
+        time.textContent = data.timestamp && !Number.isNaN(date.getTime()) ? date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
+        element.appendChild(time);
+        chatBox.appendChild(element);
+    });
     chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+function clearConversations() {
+    displayedMessages.clear();
+    conversations.clear();
+    unreadCounts.clear();
+    activePartner = "";
+    receiverInput.value = "";
+    messageInput.value = "";
+    updateConversationList();
+    renderConversation();
 }
 
 
@@ -245,8 +317,7 @@ function resetAuthentication() {
 
     socket.disconnect();
 
-    displayedMessages.clear();
-    chatBox.textContent = "";
+    clearConversations();
 
     passwordInput.value = "";
     messageInput.value = "";
@@ -406,7 +477,7 @@ socket.on("connect", function () {
 
         if (Array.isArray(response.messages)) {
 
-            response.messages.forEach(displayMessage);
+            response.messages.forEach(data => displayMessage(data, true));
         }
 
         updateInterface();
@@ -467,7 +538,7 @@ async function pollMessages() {
 
         if (data.ok) {
 
-            data.messages.forEach(displayMessage);
+            data.messages.forEach(message => displayMessage(message, false));
 
         } else {
 
@@ -496,7 +567,7 @@ async function sendMessage() {
         return;
     }
 
-    const receiver = receiverInput.value.trim();
+    const receiver = activePartner;
     const message = messageInput.value.trim();
 
     if (!receiver || !message) {
@@ -535,7 +606,7 @@ async function sendMessage() {
 
             displayMessage(response.data);
 
-            if (messageInput.value.trim() === message) {
+            if (activePartner === receiver && messageInput.value.trim() === message) {
                 messageInput.value = "";
             }
         });
@@ -567,7 +638,7 @@ async function sendMessage() {
 
             displayMessage(data.data);
 
-            if (messageInput.value.trim() === message) {
+            if (activePartner === receiver && messageInput.value.trim() === message) {
                 messageInput.value = "";
             }
 
@@ -725,4 +796,16 @@ messageInput.addEventListener("keydown", function (event) {
     }
 });
 
+openChatButton.addEventListener("click", function () {
+    const username = receiverInput.value.trim();
+    if (!username) { alert("Enter a recipient username"); return; }
+    openConversation(username);
+});
+receiverInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") openChatButton.click();
+});
+passwordInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !loginButton.disabled) loginAccount();
+});
+renderConversation();
 updateInterface();

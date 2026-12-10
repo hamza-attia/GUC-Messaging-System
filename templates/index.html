@@ -9,47 +9,68 @@
     <title>GUC Messenger</title>
 
     <link rel="stylesheet"
-          href="{{ url_for('static', filename='style.css') }}">
+          href="{{ url_for('static', filename='style.css') }}?v=5">
 </head>
 
 <body>
 
-    <div class="chat-container">
+<div class="chat-container">
 
-        <header>
-            <h1>GUC Messenger</h1>
-            <p id="status">Not logged in</p>
-        </header>
+    <header>
+        <h1>GUC Messenger</h1>
+        <p id="status">Not logged in</p>
+    </header>
+
+    <!-- Authentication screen -->
+
+    <section id="auth-screen">
+
+        <div class="welcome-section">
+            <h2>Welcome to GUC Messenger</h2>
+            <p>Log in or create an account to start chatting.</p>
+        </div>
 
         <div class="user-section">
 
-            <!-- ACCOUNT AUTHENTICATION -->
-
-            <label for="username">Username:</label>
-
+            <label for="username">Username</label>
             <input type="text" id="username"
                    placeholder="Enter your username"
                    autocomplete="username">
 
-            <label for="password">Password:</label>
-
+            <label for="password">Password</label>
             <input type="password" id="password"
                    placeholder="Enter your password">
 
-            <button id="register-btn">Register</button>
-
             <button id="login-btn">Login</button>
+
+            <p class="register-text">
+                Don't have an account?
+            </p>
+
+            <button id="register-btn">Create Account</button>
+
+        </div>
+
+    </section>
+
+    <!-- Messaging screen -->
+
+    <section id="messaging-screen" hidden>
+
+        <div class="account-bar">
+
+            <span id="account-name"></span>
 
             <button id="logout-btn" disabled>
                 Logout
             </button>
 
-            <br><br>
+        </div>
 
-            <!-- COMMUNICATION PROTOCOL -->
+        <div class="connection-panel">
 
             <label for="protocol">
-                Communication Protocol:
+                Communication Protocol
             </label>
 
             <select id="protocol" disabled>
@@ -64,43 +85,76 @@
 
             </select>
 
-            <button id="connect-btn" disabled>
-                Connect
-            </button>
+            <div class="connection-buttons">
 
-            <button id="disconnect-btn" disabled>
-                Disconnect
-            </button>
+                <button id="connect-btn" disabled>
+                    Connect
+                </button>
 
-            <br><br>
+                <button id="disconnect-btn" disabled>
+                    Disconnect
+                </button>
 
-            <label for="receiver">Send to:</label>
-
-            <input type="text" id="receiver"
-                   placeholder="Enter receiver's name"
-                   disabled>
+            </div>
 
         </div>
 
-        <div id="chat-box"></div>
+        <div class="messaging-layout">
 
-        <div class="message-section">
+            <aside class="sidebar">
 
-            <input type="text" id="message"
-                   placeholder="Type a message..."
-                   disabled>
+                <h2>Chats</h2>
 
-            <button id="send-btn" disabled>
-                Send
-            </button>
+                <label for="receiver">Start or open a chat</label>
+
+                <input type="text" id="receiver"
+                       placeholder="Enter recipient username"
+                       autocomplete="off"
+                       disabled>
+
+                <button id="open-chat-btn" disabled>
+                    Open Chat
+                </button>
+
+                <div id="conversation-list"></div>
+
+            </aside>
+
+            <main class="conversation-panel">
+
+                <div id="chat-title">
+                    Select a conversation
+                </div>
+
+                <div id="chat-box"
+                     role="log"
+                     aria-label="Messages">
+                </div>
+
+                <div class="message-section">
+
+                    <input type="text" id="message"
+                           placeholder="Type a message..."
+                           autocomplete="off"
+                           disabled>
+
+                    <button id="send-btn" disabled>
+                        Send
+                    </button>
+
+                </div>
+
+            </main>
 
         </div>
 
-    </div>
+    </section>
 
-    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+</div>
 
-    <script src="{{ url_for('static', filename='chat.js') }}?v=2"></script>
+<script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+
+<script src="{{ url_for('static', filename='chat.js') }}?v=5"></script>
 
 </body>
 </html>
