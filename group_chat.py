@@ -31,6 +31,8 @@ app.py only needs:
 """
 
 from flask import request, jsonify
+from auth_sessions import get_session_user
+from auth import get_user_by_username
 from uuid import uuid4
 from datetime import datetime
 
@@ -50,7 +52,7 @@ from group_database import (
 MAX_GROUP_NAME_LENGTH = 50
 
 
-def register_group_chat(app, socketio, connected_users, http_users, lock):
+def register_group_chat(app, socketio, connected_users, http_users, lock, websocket_sessions=None):
     """
     Attach all group chat handlers to the existing Flask app and SocketIO
     server. It reuses app.py's user dictionaries and lock, so a user is
@@ -70,11 +72,8 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
 
     def socket_username():
         """Username of the WebSocket client that sent the current event."""
-        return next(
-            (name for name, sid in connected_users.items()
-             if sid == request.sid),
-            None
-        )
+        username = get_session_user((websocket_sessions or {}).get(request.sid))
+        return username if username and connected_users.get(username) == request.sid else None
 
     def parse_members(raw_members):
         """Accept a list or a comma-separated string of usernames."""
@@ -113,7 +112,7 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
 
         for username in get_group_members(group_id):
 
-            if username in connected_users:
+            if username in connected_users and get_session_user((websocket_sessions or {}).get(connected_users[username])) == username:
                 socketio.emit(event, payload, to=connected_users[username])
 
     # =====================================
@@ -137,6 +136,9 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
         members = [creator] + [
             m for m in parse_members(raw_members) if m != creator
         ]
+
+        if any(not get_user_by_username(m) for m in members):
+            return {"ok": False, "error": "Member does not exist"}
 
         with lock:
 
@@ -167,6 +169,9 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
 
         if not group_id or not new_member:
             return {"ok": False, "error": "Choose a group and a username"}
+
+        if not get_user_by_username(new_member):
+            return {"ok": False, "error": "Member does not exist"}
 
         with lock:
 
@@ -287,6 +292,10 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
     # PROTOCOL 2: HTTP
     # =====================================
 
+    def http_username(token):
+        username = get_session_user(token)
+        return username if username and http_users.get(token) == username else None
+
     def http_reply(result):
         """Turn a result dict into a JSON response with a fitting status."""
 
@@ -310,7 +319,7 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
     @app.route("/http/groups/create", methods=["POST"])
     def http_create_group():
         data = request.get_json(silent=True) or {}
-        username = http_users.get(data.get("token"))
+        username = http_username(data.get("token"))
         return http_reply(process_create_group(
             username, data.get("name"), data.get("members", [])
         ))
@@ -318,7 +327,7 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
     @app.route("/http/groups/add_member", methods=["POST"])
     def http_add_group_member():
         data = request.get_json(silent=True) or {}
-        username = http_users.get(data.get("token"))
+        username = http_username(data.get("token"))
         return http_reply(process_add_member(
             username, data.get("group_id"), data.get("username")
         ))
@@ -326,7 +335,7 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
     @app.route("/http/groups/send", methods=["POST"])
     def http_send_group_message():
         data = request.get_json(silent=True) or {}
-        username = http_users.get(data.get("token"))
+        username = http_username(data.get("token"))
         return http_reply(process_group_message(
             username, data.get("group_id"), data.get("message")
         ))
@@ -335,4 +344,4 @@ def register_group_chat(app, socketio, connected_users, http_users, lock):
     def http_get_groups():
         # Same header as /http/messages, polled every second by HTTP clients
         token = request.headers.get("X-Session-Token")
-        return http_reply(process_get_groups(http_users.get(token)))
+        return http_reply(process_get_groups(http_username(token)))

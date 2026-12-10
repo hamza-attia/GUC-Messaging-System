@@ -313,59 +313,6 @@ button:disabled {
     min-width: 0;
 }
 
-#status {
-    font-weight: bold;
-}
-
-/* =====================================
-   GROUP CHAT
-   ===================================== */
-
-.group-section {
-    padding: 15px;
-    border-top: 2px solid #e5ddd5;
-}
-
-.group-section h2 {
-    margin: 0 0 12px;
-    font-size: 20px;
-    color: #075e54;
-}
-
-.group-section input {
-    margin-bottom: 12px;
-}
-
-#group-info {
-    margin: 0 0 12px;
-    font-size: 13px;
-    color: #555555;
-}
-
-.inline-row {
-    display: flex;
-    gap: 10px;
-}
-
-.inline-row input {
-    flex: 1;
-    min-width: 0;
-}
-
-#group-chat-box {
-    height: 250px;
-    overflow-y: auto;
-    background-color: #efeae2;
-    padding: 15px;
-    margin: 0 15px;
-    border-radius: 8px;
-}
-
-#group-message {
-    flex: 1;
-    min-width: 0;
-}
-
 /* Mobile layout */
 
 @media (max-width: 700px) {
@@ -416,4 +363,53 @@ button:disabled {
     .message {
         max-width: 85%;
     }
+}
+
+/* =====================================
+   GROUP CHAT
+   ===================================== */
+
+.group-section {
+    padding: 15px;
+    border-top: 2px solid #e5ddd5;
+}
+
+.group-section h2 {
+    margin: 0 0 12px;
+    font-size: 20px;
+    color: #075e54;
+}
+
+.group-section input {
+    margin-bottom: 12px;
+}
+
+#group-info {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: #555555;
+}
+
+.inline-row {
+    display: flex;
+    gap: 10px;
+}
+
+.inline-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+#group-chat-box {
+    height: 250px;
+    overflow-y: auto;
+    background-color: #efeae2;
+    padding: 15px;
+    margin: 0 15px;
+    border-radius: 8px;
+}
+
+#group-message {
+    flex: 1;
+    min-width: 0;
 }

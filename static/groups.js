@@ -35,7 +35,7 @@ const groups = new Map();
 const groupMessages = new Map();
 
 // group id -> number of unread messages
-const unreadCounts = new Map();
+const groupUnreadCounts = new Map();
 
 // Message ids already shown, so a message is never displayed twice
 // (it can arrive both from a push and from a history reload)
@@ -91,7 +91,7 @@ function renderGroupSelect() {
     groups.forEach(function (group) {
 
         const option = document.createElement("option");
-        const unread = unreadCounts.get(group.id) || 0;
+        const unread = groupUnreadCounts.get(group.id) || 0;
 
         option.value = group.id;
         option.textContent =
@@ -147,7 +147,7 @@ function renderGroupChat() {
 function selectGroup(groupId) {
 
     selectedGroupId = groupId;
-    unreadCounts.set(groupId, 0);
+    groupUnreadCounts.set(groupId, 0);
 
     renderGroupSelect();
     renderGroupInfo();
@@ -181,9 +181,9 @@ function addGroupMessage(data) {
 
     } else {
 
-        unreadCounts.set(
+        groupUnreadCounts.set(
             data.group_id,
-            (unreadCounts.get(data.group_id) || 0) + 1
+            (groupUnreadCounts.get(data.group_id) || 0) + 1
         );
 
         renderGroupSelect();
@@ -226,7 +226,7 @@ function resetGroups() {
 
     groups.clear();
     groupMessages.clear();
-    unreadCounts.clear();
+    groupUnreadCounts.clear();
     displayedGroupMessages.clear();
 
     selectedGroupId = "";
