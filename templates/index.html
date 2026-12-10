@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -17,16 +18,42 @@
 
         <header>
             <h1>GUC Messenger</h1>
-            <p id="status">Not connected</p>
+            <p id="status">Not logged in</p>
         </header>
 
         <div class="user-section">
+
+            <!-- ACCOUNT AUTHENTICATION -->
+
+            <label for="username">Username:</label>
+
+            <input type="text" id="username"
+                   placeholder="Enter your username"
+                   autocomplete="username">
+
+            <label for="password">Password:</label>
+
+            <input type="password" id="password"
+                   placeholder="Enter your password">
+
+            <button id="register-btn">Register</button>
+
+            <button id="login-btn">Login</button>
+
+            <button id="logout-btn" disabled>
+                Logout
+            </button>
+
+            <br><br>
+
+            <!-- COMMUNICATION PROTOCOL -->
 
             <label for="protocol">
                 Communication Protocol:
             </label>
 
-            <select id="protocol">
+            <select id="protocol" disabled>
+
                 <option value="websocket">
                     WebSocket - Real-time
                 </option>
@@ -34,14 +61,12 @@
                 <option value="http">
                     HTTP - Polling
                 </option>
+
             </select>
 
-            <label for="username">Your username:</label>
-
-            <input type="text" id="username"
-                   placeholder="Enter your name">
-
-            <button id="connect-btn">Connect</button>
+            <button id="connect-btn" disabled>
+                Connect
+            </button>
 
             <button id="disconnect-btn" disabled>
                 Disconnect
@@ -52,7 +77,8 @@
             <label for="receiver">Send to:</label>
 
             <input type="text" id="receiver"
-                   placeholder="Enter receiver's name">
+                   placeholder="Enter receiver's name"
+                   disabled>
 
         </div>
 
@@ -61,9 +87,12 @@
         <div class="message-section">
 
             <input type="text" id="message"
-                   placeholder="Type a message...">
+                   placeholder="Type a message..."
+                   disabled>
 
-            <button id="send-btn" disabled>Send</button>
+            <button id="send-btn" disabled>
+                Send
+            </button>
 
         </div>
 
@@ -71,7 +100,7 @@
 
     <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
 
-    <script src="{{ url_for('static', filename='chat.js') }}"></script>
+    <script src="{{ url_for('static', filename='chat.js') }}?v=2"></script>
 
 </body>
 </html>

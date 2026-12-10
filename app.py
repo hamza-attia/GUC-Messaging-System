@@ -1,8 +1,20 @@
+import os
 from flask import Flask, render_template, request, jsonify
 from flask_socketio import SocketIO
 from threading import RLock
 from uuid import uuid4
 from datetime import datetime
+from auth import (
+    initialize_users_table,
+    register_user,
+    get_user_by_username
+)
+
+from auth_sessions import (
+    login_user,
+    logout_user,
+    get_session_user
+)
 
 from database import (
     initialize_database,
@@ -12,21 +24,33 @@ from database import (
 )
 
 app = Flask(__name__)
+allowed_origins = None
+
+if os.getenv("CODESPACES") == "true":
+    allowed_origins = [
+        "https://localhost:5000",
+        "http://localhost:5000",
+        "http://127.0.0.1:5000",
+        f"https://{os.getenv('CODESPACE_NAME')}-5000.{os.getenv('GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN', 'app.github.dev')}"
+    ]
 
 socketio = SocketIO(
     app,
     async_mode="threading",
+    cors_allowed_origins=allowed_origins,
     logger=True,
     engineio_logger=True
 )
 
+
 connected_users = {}
 http_users = {}
-
+websocket_sessions = {}
 lock = RLock()
 
 # Initialize SQLite database
 initialize_database()
+initialize_users_table()
 
 
 @app.route("/")
@@ -35,8 +59,81 @@ def home():
 
 
 # =====================================
+# USER AUTHENTICATION API
+# =====================================
+
+@app.route("/auth/register", methods=["POST"])
+def auth_register():
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid request"
+        }), 400
+
+    username = data.get("username", "")
+    password = data.get("password", "")
+
+    if not isinstance(username, str) or not isinstance(password, str):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid credentials"
+        }), 400
+
+    result = register_user(username, password)
+
+    return jsonify(result), 201 if result["ok"] else 400
+
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid request"
+        }), 400
+
+    username = data.get("username", "")
+    password = data.get("password", "")
+
+    if not isinstance(username, str) or not isinstance(password, str):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid credentials"
+        }), 400
+
+    result = login_user(username, password)
+
+    return jsonify(result), 200 if result["ok"] else 401
+
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid request"
+        }), 400
+
+    token = data.get("token")
+
+    result = logout_user(token)
+
+    return jsonify(result), 200 if result["ok"] else 401
+
+
+# =====================================
 # SHARED MESSAGE HANDLING
 # =====================================
+
 
 def process_message(sender, receiver, message):
 
@@ -60,18 +157,26 @@ def process_message(sender, receiver, message):
 
         print("Total stored messages:", count_messages())
 
-        # Deliver to connected WebSocket users
+        # Deliver to authenticated WebSocket users
         for username in {sender, receiver}:
 
-            if username in connected_users:
+            sid = connected_users.get(username)
 
-                socketio.emit(
-                    "receive_message",
-                    message_data,
-                    to=connected_users[username]
-                )
+            if sid:
+
+                token = websocket_sessions.get(sid)
+
+                if get_session_user(token) == username:
+
+                    socketio.emit(
+                        "receive_message",
+                        message_data,
+                        to=sid
+                    )
 
         return {"ok": True, "data": message_data}
+
+
 
 
 # =====================================
@@ -84,15 +189,24 @@ def handle_connect():
     print("WebSocket client connected:", request.sid)
 
 
+
 @socketio.on("register")
 def handle_register(data):
 
-    username = data.get("username", "").strip()
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Invalid request"}
 
-    if not username:
-        return {"ok": False, "error": "Enter a username"}
+    token = data.get("token")
 
     with lock:
+
+        username = get_session_user(token)
+
+        if not username:
+            return {
+                "ok": False,
+                "error": "Invalid or expired session"
+            }
 
         if username in http_users.values():
             return {
@@ -115,40 +229,69 @@ def handle_register(data):
 
         connected_users[username] = request.sid
 
-        print(username, "connected using WebSocket")
+        websocket_sessions[request.sid] = token
 
-        # Retrieve previous and missed messages
+        print(username, "authenticated using WebSocket")
+
         user_messages = get_user_messages(username)
-
-        print("History messages retrieved:", len(user_messages))
 
         return {
             "ok": True,
+            "username": username,
             "messages": user_messages
         }
+
 
 
 @socketio.on("send_message")
 def handle_message(data):
 
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Invalid request"}
+
     with lock:
 
-        sender = next(
-            (name for name, sid in connected_users.items()
-             if sid == request.sid),
-            None
-        )
+        token = websocket_sessions.get(request.sid)
 
-        receiver = data.get("receiver", "").strip()
-        message = data.get("message", "").strip()
+        sender = get_session_user(token)
+
+        if not sender:
+            return {
+                "ok": False,
+                "error": "Invalid or expired session"
+            }
+
+        if connected_users.get(sender) != request.sid:
+            return {
+                "ok": False,
+                "error": "Unauthorized connection"
+            }
+
+        receiver = data.get("receiver", "")
+        message = data.get("message", "")
+
+        if not isinstance(receiver, str) or not isinstance(message, str):
+            return {"ok": False, "error": "Invalid message"}
+
+        receiver = receiver.strip()
+        message = message.strip()
+
+        if not get_user_by_username(receiver):
+            return {
+                "ok": False,
+                "error": "Receiver does not exist"
+            }
 
         return process_message(sender, receiver, message)
+
 
 
 @socketio.on("disconnect")
 def handle_disconnect():
 
     with lock:
+
+        websocket_sessions.pop(request.sid, None)
 
         for username, sid in list(connected_users.items()):
 
@@ -163,59 +306,109 @@ def handle_disconnect():
 # PROTOCOL 2: HTTP
 # =====================================
 
+
 @app.route("/http/register", methods=["POST"])
 def http_register():
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    username = data.get("username", "").strip()
-
-    if not username:
-
+    if not isinstance(data, dict):
         return jsonify({
             "ok": False,
-            "error": "Enter a username"
+            "error": "Invalid request"
         }), 400
-
-    with lock:
-
-        if (username in connected_users or
-                username in http_users.values()):
-
-            return jsonify({
-                "ok": False,
-                "error": "Username already connected"
-            }), 409
-
-        token = str(uuid4())
-
-        http_users[token] = username
-
-        print(username, "connected using HTTP")
-
-        return jsonify({
-            "ok": True,
-            "token": token
-        })
-
-
-@app.route("/http/send", methods=["POST"])
-def http_send():
-
-    data = request.get_json()
 
     token = data.get("token")
 
     with lock:
 
-        sender = http_users.get(token)
+        username = get_session_user(token)
 
-        receiver = data.get("receiver", "").strip()
-        message = data.get("message", "").strip()
+        if not username:
+            return jsonify({
+                "ok": False,
+                "error": "Invalid or expired session"
+            }), 401
 
-        result = process_message(sender, receiver, message)
+        if username in connected_users:
+            return jsonify({
+                "ok": False,
+                "error": "Username already connected"
+            }), 409
+
+        for old_token, name in list(http_users.items()):
+
+            if name == username and old_token != token:
+
+                if get_session_user(old_token) is None:
+                    del http_users[old_token]
+
+                else:
+                    return jsonify({
+                        "ok": False,
+                        "error": "Username already connected"
+                    }), 409
+
+        http_users[token] = username
+
+        print(username, "authenticated using HTTP")
+
+        return jsonify({
+            "ok": True,
+            "username": username,
+            "token": token
+        })
+
+
+
+
+@app.route("/http/send", methods=["POST"])
+def http_send():
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid request"
+        }), 400
+
+    token = data.get("token")
+
+    with lock:
+
+        sender = get_session_user(token)
+
+        if not sender or http_users.get(token) != sender:
+            return jsonify({
+                "ok": False,
+                "error": "Invalid or expired session"
+            }), 401
+
+        receiver = data.get("receiver", "")
+        message = data.get("message", "")
+
+        if not isinstance(receiver, str) or not isinstance(message, str):
+            return jsonify({
+                "ok": False,
+                "error": "Invalid message"
+            }), 400
+
+        receiver = receiver.strip()
+        message = message.strip()
+
+        if not get_user_by_username(receiver):
+            return jsonify({
+                "ok": False,
+                "error": "Receiver does not exist"
+            }), 404
+
+        result = process_message(
+            sender, receiver, message
+        )
 
         return jsonify(result)
+
 
 
 @app.route("/http/messages", methods=["GET"])
@@ -225,16 +418,14 @@ def http_messages():
 
     with lock:
 
-        username = http_users.get(token)
+        username = get_session_user(token)
 
-        if not username:
-
+        if not username or http_users.get(token) != username:
             return jsonify({
                 "ok": False,
-                "error": "Invalid session"
+                "error": "Invalid or expired session"
             }), 401
 
-        # Retrieve messages from SQLite
         user_messages = get_user_messages(username)
 
         return jsonify({
@@ -243,19 +434,31 @@ def http_messages():
         })
 
 
+
 @app.route("/http/disconnect", methods=["POST"])
 def http_disconnect():
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid request"
+        }), 400
 
     token = data.get("token")
+
+    if not isinstance(token, str):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid token"
+        }), 400
 
     with lock:
 
         username = http_users.pop(token, None)
 
         if username:
-
             print(username, "disconnected from HTTP")
 
     return jsonify({"ok": True})
